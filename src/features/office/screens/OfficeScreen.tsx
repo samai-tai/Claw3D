@@ -11,7 +11,10 @@ import {
 import { useRouter, useSearchParams } from "next/navigation";
 import { MessageSquare, ChevronDown, Mic } from "lucide-react";
 import { RetroOffice3D } from "@/features/retro-office/RetroOffice3D";
-import type { OfficeAgent } from "@/features/retro-office/core/types";
+import type {
+  OfficeAgent,
+  OfficeCatAppearance,
+} from "@/features/retro-office/core/types";
 import { GatewayConnectScreen } from "@/features/agents/components/GatewayConnectScreen";
 import { useAgentStore, type AgentState } from "@/features/agents/state/store";
 import {
@@ -48,6 +51,29 @@ import {
   stripUiMetadata,
 } from "@/lib/text/message-extract";
 import { resolveOfficeIntentSnapshot } from "@/lib/office/deskDirectives";
+import { GARFIELD_COMPANION } from "@/lib/office/garfield";
+import {
+  CAT_AGENT_ID_PREFIX,
+  CAT_NAMES_MARKDOWN_PATH,
+  buildCompanionCatAgent,
+  buildGarfieldCompanionAgent,
+  getCatColonySpawnSettings,
+  getFallbackFunnyCatNames,
+  parseCatNamesMarkdown,
+  pickRandomCatName,
+  randomCatAppearance,
+} from "@/lib/office/catColony";
+import {
+  CAT_TOPIA_DEFAULT_SETTINGS,
+  CAT_TOPIA_NAMING_CONVENTION_MAX_CHARS,
+  CAT_TOPIA_STORAGE_KEY,
+  applyCatNamingConvention,
+  claimUniqueCatName,
+  normalizeCatTopiaSettings,
+  randomCatSpawnIntervalMsForRate,
+  resolveSpawnedCatActivityMultiplier,
+  type CatTopiaSettings,
+} from "@/lib/office/catTopia";
 import { AgentChatPanel } from "@/features/agents/components/AgentChatPanel";
 import {
   AgentEditorModal,
@@ -93,6 +119,7 @@ import {
   type VoiceSendPayload,
 } from "@/hooks/useVoiceRecorder";
 import { useVoiceReplyPlayback } from "@/hooks/useVoiceReplyPlayback";
+import { RESERVED_MAIN_AGENT_ID } from "@/lib/agents/constants";
 import {
   buildOfficeAnimationState,
   clearOfficeAnimationTriggerHold,
@@ -133,7 +160,7 @@ const ITEMS = [
   "laptop",
 ];
 const GYM_WORKOUT_LATCH_MS = 60_000;
-const MAIN_AGENT_ID = "main";
+const MAIN_AGENT_ID = RESERVED_MAIN_AGENT_ID;
 const MAX_OPENCLAW_LOG_ENTRIES = 200;
 const MAX_OPENCLAW_AGENT_OUTPUT_LINES = 12;
 
@@ -207,9 +234,32 @@ const formatOpenClawValue = (value: string | null | undefined) => {
 
 const buildPhoneCallOutputLine = (text: string) => `[phone booth] ${text}`;
 const buildTextMessageOutputLine = (text: string) => `[messaging booth] ${text}`;
+const buildCatLoungeOutputLine = (text: string) => `[cat lounge] ${text}`;
+const OFFICE_ACK_ONLY_FOLLOW_UP_MESSAGES = new Set([
+  "k",
+  "ok",
+  "okay",
+  "yes",
+  "y",
+  "yeah",
+  "yep",
+  "sure",
+  "no",
+  "n",
+  "nope",
+]);
 
 const PHONE_BOOTH_ASSISTANT_FALLBACK_RE =
   /\b(?:i\s+)?can(?:not|['’]t)\s+(?:place|make)\s+(?:phone\s+)?calls?\b/i;
+
+const isAckOnlyOfficeFollowUpMessage = (value: string): boolean => {
+  const normalized = value
+    .trim()
+    .toLowerCase()
+    .replace(/[.!?]+$/g, "");
+  if (!normalized) return false;
+  return OFFICE_ACK_ONLY_FOLLOW_UP_MESSAGES.has(normalized);
+};
 
 const shouldSuppressPhoneBoothAssistantReply = (params: {
   agents: AgentState[];
@@ -370,6 +420,11 @@ const getDeterministicItem = (id: string) => {
 };
 
 const mapAgentToOffice = (agent: AgentState): OfficeAgent => {
+  const isCatAgent =
+    agent.agentId === GARFIELD_COMPANION.agentId ||
+    agent.agentId.startsWith(`${CAT_AGENT_ID_PREFIX}-`);
+  const avatarKind =
+    isCatAgent ? "cat" : "human";
   if (agent.status === "error") {
     return {
       id: agent.agentId,
@@ -377,6 +432,7 @@ const mapAgentToOffice = (agent: AgentState): OfficeAgent => {
       status: "error",
       color: stringToColor(agent.agentId),
       item: getDeterministicItem(agent.agentId),
+      avatarKind,
       avatarProfile: agent.avatarProfile ?? null,
     };
   }
@@ -387,8 +443,34 @@ const mapAgentToOffice = (agent: AgentState): OfficeAgent => {
     status: isWorking ? "working" : "idle",
     color: stringToColor(agent.agentId),
     item: getDeterministicItem(agent.agentId),
+    avatarKind,
     avatarProfile: agent.avatarProfile ?? null,
   };
+};
+
+const truncateValue = (value: string, maxChars: number): string =>
+  value.slice(0, maxChars).trim();
+
+const resolveSpawnCatAppearance = (
+  catVariety: CatTopiaSettings["catVariety"],
+  mainCatAppearance: OfficeCatAppearance | undefined,
+): OfficeCatAppearance => {
+  if (catVariety === "low" && mainCatAppearance) {
+    return { ...mainCatAppearance };
+  }
+  const generated = randomCatAppearance();
+  if (catVariety === "high") {
+    const extra = randomCatAppearance();
+    return {
+      ...generated,
+      pattern:
+        generated.pattern === "solid" && Math.random() < 0.7
+          ? extra.pattern
+          : generated.pattern,
+      eyeColor: Math.random() < 0.5 ? extra.eyeColor : generated.eyeColor,
+    };
+  }
+  return generated;
 };
 
 type ChatHistoryResult = {
@@ -672,11 +754,21 @@ export function OfficeScreen({
   const [clockTick, setClockTick] = useState(0);
   const [debugRows, setDebugRows] = useState<OfficeDebugRow[]>([]);
   const [feedEvents, setFeedEvents] = useState<OfficeFeedEvent[]>([]);
+  const [catNamePool, setCatNamePool] = useState<string[]>(() =>
+    getFallbackFunnyCatNames(),
+  );
+  const [catTopiaSettings, setCatTopiaSettings] = useState<CatTopiaSettings>(
+    CAT_TOPIA_DEFAULT_SETTINGS,
+  );
+  const [syntheticCompanionCats, setSyntheticCompanionCats] = useState<
+    OfficeAgent[]
+  >(() => [buildGarfieldCompanionAgent()]);
   const officeAgentCacheRef = useRef<
     Map<
       string,
       {
         agent: AgentState;
+        catHeld: boolean;
         deskHeld: boolean;
         gymHeld: boolean;
         latchedWorking: boolean;
@@ -687,6 +779,20 @@ export function OfficeScreen({
       }
     >
   >(new Map());
+  const syntheticCatUsedNamesRef = useRef<Set<string>>(
+    new Set([GARFIELD_COMPANION.name.toLowerCase()]),
+  );
+  const syntheticCatSpawnedCountRef = useRef(0);
+  const syntheticCatSpawnedTodayRef = useRef(0);
+  const syntheticCatSpawnDayRef = useRef(
+    new Date().toISOString().slice(0, 10),
+  );
+  const syntheticCatNextSpawnAtRef = useRef(
+    Date.now() +
+      randomCatSpawnIntervalMsForRate(
+        CAT_TOPIA_DEFAULT_SETTINGS.catSpawnRatePerHour,
+      ),
+  );
   const deskMonitorCacheRef = useRef<
     Map<string, { agent: AgentState; monitor: OfficeDeskMonitor }>
   >(new Map());
@@ -893,6 +999,173 @@ export function OfficeScreen({
       window.clearInterval(timerId);
     };
   }, []);
+
+  const runtimeHasCompanionCats = useMemo(
+    () =>
+      state.agents.some(
+        (agent) =>
+          agent.agentId === GARFIELD_COMPANION.agentId ||
+          agent.agentId.startsWith(`${CAT_AGENT_ID_PREFIX}-`),
+      ),
+    [state.agents],
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const response = await fetch(CAT_NAMES_MARKDOWN_PATH, {
+          cache: "no-store",
+        });
+        if (!response.ok) return;
+        const markdown = await response.text();
+        if (cancelled) return;
+        const parsed = parseCatNamesMarkdown(markdown);
+        if (parsed.length > 0) {
+          setCatNamePool(parsed);
+        }
+      } catch {
+        // Keep fallback names when markdown is unavailable.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    try {
+      const stored = window.localStorage.getItem(CAT_TOPIA_STORAGE_KEY);
+      if (!stored) return;
+      const parsed = JSON.parse(stored) as Partial<CatTopiaSettings>;
+      setCatTopiaSettings(normalizeCatTopiaSettings(parsed));
+    } catch {
+      // Ignore malformed local settings and keep defaults.
+    }
+  }, []);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        CAT_TOPIA_STORAGE_KEY,
+        JSON.stringify(catTopiaSettings),
+      );
+    } catch {
+      // Ignore storage write failures.
+    }
+  }, [catTopiaSettings]);
+
+  useEffect(() => {
+    const activityMultiplier = resolveSpawnedCatActivityMultiplier(
+      catTopiaSettings.catActivityLevel,
+    );
+    setSyntheticCompanionCats((previous) =>
+      previous.map((cat) => {
+        if (cat.id === GARFIELD_COMPANION.agentId) {
+          const nextMainName = truncateValue(
+            catTopiaSettings.mainCatName,
+            12,
+          );
+          if (cat.name === nextMainName) return cat;
+          return {
+            ...cat,
+            name: nextMainName,
+          };
+        }
+        if (cat.activityMultiplier === activityMultiplier) return cat;
+        return {
+          ...cat,
+          activityMultiplier,
+        };
+      }),
+    );
+  }, [catTopiaSettings.catActivityLevel, catTopiaSettings.mainCatName]);
+
+  useEffect(() => {
+    if (runtimeHasCompanionCats) return;
+    syntheticCatNextSpawnAtRef.current =
+      Date.now() +
+      randomCatSpawnIntervalMsForRate(catTopiaSettings.catSpawnRatePerHour);
+  }, [catTopiaSettings.catSpawnRatePerHour, runtimeHasCompanionCats]);
+
+  useEffect(() => {
+    if (runtimeHasCompanionCats) return;
+    const colonySettings = getCatColonySpawnSettings();
+    const tickSpawn = () => {
+      const now = Date.now();
+      const todayKey = new Date(now).toISOString().slice(0, 10);
+      if (syntheticCatSpawnDayRef.current !== todayKey) {
+        syntheticCatSpawnDayRef.current = todayKey;
+        syntheticCatSpawnedTodayRef.current = 0;
+      }
+      if (now < syntheticCatNextSpawnAtRef.current) return;
+      const reachedGlobalLimit =
+        syntheticCatSpawnedCountRef.current >=
+        catTopiaSettings.maxSpawnedCatsPerSession;
+      if (reachedGlobalLimit) return;
+      const reachedDailyLimit =
+        typeof colonySettings.maxSpawnedCatsPerDay === "number" &&
+        colonySettings.maxSpawnedCatsPerDay > 0 &&
+        syntheticCatSpawnedTodayRef.current >=
+          colonySettings.maxSpawnedCatsPerDay;
+      if (reachedDailyLimit) {
+        syntheticCatNextSpawnAtRef.current =
+          now +
+          randomCatSpawnIntervalMsForRate(catTopiaSettings.catSpawnRatePerHour);
+        return;
+      }
+
+      const baseName = pickRandomCatName(catNamePool, new Set<string>());
+      const styledName = applyCatNamingConvention(
+        baseName,
+        truncateValue(
+          catTopiaSettings.catNamingConvention,
+          CAT_TOPIA_NAMING_CONVENTION_MAX_CHARS,
+        ),
+      );
+      const catName = claimUniqueCatName(
+        styledName,
+        syntheticCatUsedNamesRef.current,
+      );
+      const catId = `${CAT_AGENT_ID_PREFIX}-${randomUUID().slice(0, 8)}`;
+      const mainCatAppearance =
+        syntheticCompanionCats.find(
+          (cat) => cat.id === GARFIELD_COMPANION.agentId,
+        )?.catAppearance ?? undefined;
+      const nextCat = buildCompanionCatAgent({
+        id: catId,
+        name: catName,
+        appearance: resolveSpawnCatAppearance(
+          catTopiaSettings.catVariety,
+          mainCatAppearance,
+        ),
+        activityMultiplier: resolveSpawnedCatActivityMultiplier(
+          catTopiaSettings.catActivityLevel,
+        ),
+      });
+      setSyntheticCompanionCats((previous) => [...previous, nextCat]);
+      syntheticCatSpawnedCountRef.current += 1;
+      syntheticCatSpawnedTodayRef.current += 1;
+      syntheticCatNextSpawnAtRef.current =
+        now +
+        randomCatSpawnIntervalMsForRate(catTopiaSettings.catSpawnRatePerHour);
+    };
+
+    tickSpawn();
+    const timerId = window.setInterval(tickSpawn, 2_500);
+    return () => {
+      window.clearInterval(timerId);
+    };
+  }, [
+    catNamePool,
+    catTopiaSettings.catActivityLevel,
+    catTopiaSettings.catNamingConvention,
+    catTopiaSettings.catSpawnRatePerHour,
+    catTopiaSettings.catVariety,
+    catTopiaSettings.maxSpawnedCatsPerSession,
+    runtimeHasCompanionCats,
+    syntheticCompanionCats,
+  ]);
 
   useEffect(() => {
     if (status === "connecting") {
@@ -1700,6 +1973,7 @@ export function OfficeScreen({
     ],
   );
   const {
+    catHoldByAgentId,
     deskHoldByAgentId,
     githubHoldByAgentId,
     manualGymUntilByAgentId,
@@ -2187,7 +2461,7 @@ export function OfficeScreen({
           createOpenClawLogEntry({
             eventName: "office-intent",
             eventKind: "derived",
-            summary: `agent=${agentId} gym=${intentSnapshot.gym?.source ?? "-"} qa=${intentSnapshot.qa ?? "-"} github=${intentSnapshot.github ?? "-"} desk=${intentSnapshot.desk ?? "-"} text=${intentSnapshot.text?.phase ?? "-"}`,
+            summary: `agent=${agentId} gym=${intentSnapshot.gym?.source ?? "-"} qa=${intentSnapshot.qa ?? "-"} github=${intentSnapshot.github ?? "-"} desk=${intentSnapshot.desk ?? "-"} cat=${intentSnapshot.cat ?? "-"} text=${intentSnapshot.text?.phase ?? "-"}`,
             payload: {
               agentId,
               message: trimmed,
@@ -2200,32 +2474,43 @@ export function OfficeScreen({
       });
       const pendingPhoneCall = phoneCallByAgentId[agentId] ?? null;
       const pendingTextMessage = textMessageByAgentId[agentId] ?? null;
+      const isAckOnlyFollowUp = isAckOnlyOfficeFollowUpMessage(trimmed);
       const hasImmediateOfficeTrigger = Boolean(
         intentSnapshot.desk ||
           intentSnapshot.github ||
           intentSnapshot.gym ||
           intentSnapshot.qa ||
+          intentSnapshot.cat ||
           intentSnapshot.standup ||
           intentSnapshot.text,
       );
       const isPhoneCallFollowUp =
         pendingPhoneCall?.phase === "needs_message" &&
+        !isAckOnlyFollowUp &&
         !intentSnapshot.call &&
         !intentSnapshot.text &&
         !intentSnapshot.desk &&
         !intentSnapshot.github &&
         !intentSnapshot.gym &&
         !intentSnapshot.qa &&
+        !intentSnapshot.cat &&
         !intentSnapshot.standup;
       const isTextMessageFollowUp =
         pendingTextMessage?.phase === "needs_message" &&
+        !isAckOnlyFollowUp &&
         !intentSnapshot.call &&
         !intentSnapshot.text &&
         !intentSnapshot.desk &&
         !intentSnapshot.github &&
         !intentSnapshot.gym &&
         !intentSnapshot.qa &&
+        !intentSnapshot.cat &&
         !intentSnapshot.standup;
+      const shouldHandleCatLocally =
+        Boolean(intentSnapshot.cat) &&
+        !intentSnapshot.call &&
+        !isPhoneCallFollowUp &&
+        !isTextMessageFollowUp;
 
       if (
         hasImmediateOfficeTrigger &&
@@ -2257,6 +2542,102 @@ export function OfficeScreen({
         );
       }
 
+      if (shouldHandleCatLocally) {
+        const nowMs = Date.now();
+        const runId = randomUUID();
+        dispatch({
+          type: "updateAgent",
+          agentId,
+          patch: {
+            draft: "",
+            lastUserMessage: trimmed,
+            lastActivityAt: nowMs,
+            queuedMessages: [],
+          },
+        });
+        dispatch({
+          type: "appendOutput",
+          agentId,
+          line: `> ${trimmed}`,
+          transcript: {
+            source: "local-send",
+            runId,
+            sessionKey,
+            timestampMs: nowMs,
+            role: "user",
+            kind: "user",
+            confirmed: true,
+          },
+        });
+        dispatch({
+          type: "appendOutput",
+          agentId,
+          line: buildCatLoungeOutputLine(
+            "Heading to the cat lounge for morale petting.",
+          ),
+          transcript: {
+            source: "local-send",
+            runId,
+            sessionKey,
+            timestampMs: nowMs + 1,
+            role: "assistant",
+            kind: "assistant",
+            confirmed: true,
+          },
+        });
+        return;
+      }
+
+      if (intentSnapshot.text || isTextMessageFollowUp) {
+        const nowMs = Date.now();
+        const runId = randomUUID();
+        dispatch({
+          type: "updateAgent",
+          agentId,
+          patch: {
+            draft: "",
+            lastUserMessage: trimmed,
+            lastActivityAt: nowMs,
+            queuedMessages: [],
+          },
+        });
+        dispatch({
+          type: "appendOutput",
+          agentId,
+          line: `> ${trimmed}`,
+          transcript: {
+            source: "local-send",
+            runId,
+            sessionKey,
+            timestampMs: nowMs,
+            role: "user",
+            kind: "user",
+            confirmed: true,
+          },
+        });
+        setOfficeTriggerState((previous) =>
+          reduceOfficeAnimationTriggerEvent({
+            state: previous,
+            agents: stateRef.current.agents,
+            nowMs,
+            event: {
+              type: "event",
+              event: "chat",
+              payload: {
+                runId,
+                sessionKey,
+                state: "final",
+                message: {
+                  role: "user",
+                  content: trimmed,
+                },
+              },
+            },
+          }),
+        );
+        return;
+      }
+
       if (intentSnapshot.call || isPhoneCallFollowUp) {
         const nowMs = Date.now();
         const runId = randomUUID();
@@ -2267,6 +2648,7 @@ export function OfficeScreen({
             draft: "",
             lastUserMessage: trimmed,
             lastActivityAt: nowMs,
+            queuedMessages: [],
           },
         });
         dispatch({
@@ -2461,6 +2843,7 @@ export function OfficeScreen({
       string,
       {
         agent: AgentState;
+        catHeld: boolean;
         deskHeld: boolean;
         gymHeld: boolean;
         latchedWorking: boolean;
@@ -2472,6 +2855,7 @@ export function OfficeScreen({
     >();
     const nextOfficeAgents = state.agents.map((agent) => {
       const latchedWorking = (workingUntilByAgentId[agent.agentId] ?? 0) > now;
+      const catHeld = Boolean(catHoldByAgentId[agent.agentId]);
       const deskHeld = Boolean(deskHoldByAgentId[agent.agentId]);
       const gymHeld = Boolean(gymHoldByAgentId[agent.agentId]);
       const phoneBoothHeld = Boolean(phoneBoothHoldByAgentId[agent.agentId]);
@@ -2482,6 +2866,7 @@ export function OfficeScreen({
         cached &&
         cached.agent === agent &&
         cached.latchedWorking === latchedWorking &&
+        cached.catHeld === catHeld &&
         cached.deskHeld === deskHeld &&
         cached.gymHeld === gymHeld &&
         cached.phoneBoothHeld === phoneBoothHeld &&
@@ -2498,14 +2883,21 @@ export function OfficeScreen({
               status: "running",
               runId: agent.runId ?? `latched-${agent.agentId}`,
             }
-          : (deskHeld || gymHeld || qaHeld || phoneBoothHeld || smsBoothHeld) &&
+          : (catHeld ||
+              deskHeld ||
+              gymHeld ||
+              qaHeld ||
+              phoneBoothHeld ||
+              smsBoothHeld) &&
               agent.status !== "error"
             ? {
                 ...agent,
                 status: "running",
                 runId:
                   agent.runId ??
-                  (qaHeld
+                  (catHeld
+                    ? `cat-hold-${agent.agentId}`
+                    : qaHeld
                     ? `qa-hold-${agent.agentId}`
                     : smsBoothHeld
                       ? `text-hold-${agent.agentId}`
@@ -2519,6 +2911,7 @@ export function OfficeScreen({
       const officeAgent = mapAgentToOffice(effectiveAgent);
       nextCache.set(agent.agentId, {
         agent,
+        catHeld,
         deskHeld,
         gymHeld,
         latchedWorking,
@@ -2529,9 +2922,24 @@ export function OfficeScreen({
       });
       return officeAgent;
     });
+    const hasRuntimeCatCompanion = nextOfficeAgents.some(
+      (agent) => agent.avatarKind === "cat",
+    );
+    if (!hasRuntimeCatCompanion) {
+      const hasActiveCatHold = Object.values(catHoldByAgentId).some(Boolean);
+      const seenSyntheticIds = new Set(nextOfficeAgents.map((agent) => agent.id));
+      for (const syntheticCat of syntheticCompanionCats) {
+        if (seenSyntheticIds.has(syntheticCat.id)) continue;
+        nextOfficeAgents.push({
+          ...syntheticCat,
+          status: hasActiveCatHold ? "working" : syntheticCat.status,
+        });
+      }
+    }
     officeAgentCacheRef.current = nextCache;
     return nextOfficeAgents;
   }, [
+    catHoldByAgentId,
     clockTick,
     deskHoldByAgentId,
     gymHoldByAgentId,
@@ -2539,6 +2947,7 @@ export function OfficeScreen({
     qaHoldByAgentId,
     smsBoothHoldByAgentId,
     state.agents,
+    syntheticCompanionCats,
     workingUntilByAgentId,
   ]);
   const openClawLiveStateText = useMemo(() => {
@@ -2697,6 +3106,43 @@ export function OfficeScreen({
       }) ?? null,
     [marketplace.skillsReport],
   );
+  const handleRemoveSyntheticCat = useCallback((agentId: string) => {
+    if (
+      !agentId.startsWith(`${CAT_AGENT_ID_PREFIX}-`) ||
+      agentId === GARFIELD_COMPANION.agentId
+    ) {
+      return;
+    }
+    setSyntheticCompanionCats((previous) => {
+      const index = previous.findIndex((cat) => cat.id === agentId);
+      if (index < 0) return previous;
+      const removed = previous[index];
+      const next = previous.filter((cat) => cat.id !== agentId);
+      if (removed?.name) {
+        syntheticCatUsedNamesRef.current.delete(removed.name.toLowerCase());
+      }
+      syntheticCatSpawnedCountRef.current = Math.max(
+        0,
+        syntheticCatSpawnedCountRef.current - 1,
+      );
+      syntheticCatSpawnedTodayRef.current = Math.max(
+        0,
+        syntheticCatSpawnedTodayRef.current - 1,
+      );
+      return next;
+    });
+  }, []);
+  const handleCatTopiaSettingsChange = useCallback(
+    (patch: Partial<CatTopiaSettings>) => {
+      setCatTopiaSettings((previous) =>
+        normalizeCatTopiaSettings({
+          ...previous,
+          ...patch,
+        }),
+      );
+    },
+    [],
+  );
 
   if (
     !agentsLoaded &&
@@ -2739,6 +3185,7 @@ export function OfficeScreen({
   const runningCount = state.agents.filter(
     (agent) =>
       agent.status === "running" ||
+      catHoldByAgentId[agent.agentId] ||
       deskHoldByAgentId[agent.agentId] ||
       gymHoldByAgentId[agent.agentId] ||
       phoneBoothHoldByAgentId[agent.agentId] ||
@@ -2759,6 +3206,10 @@ export function OfficeScreen({
       <RetroOffice3D
         agents={officeAgents}
         animationState={officeAnimationState}
+        onRemoveSyntheticCat={handleRemoveSyntheticCat}
+        catTopiaSettings={catTopiaSettings}
+        onCatTopiaSettingsChange={handleCatTopiaSettingsChange}
+        catHoldByAgentId={catHoldByAgentId}
         deskAssignmentByDeskUid={deskAssignmentByDeskUid}
         githubReviewAgentId={githubReviewAgentId}
         qaTestingAgentId={qaTestingAgentId}
