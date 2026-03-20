@@ -15,6 +15,7 @@ export type StudioGatewaySettings = {
 export type StudioGatewaySettingsPublic = {
   url: string;
   tokenConfigured: boolean;
+  token: string;
 };
 
 export type StudioGatewaySettingsPatch = {
@@ -587,6 +588,7 @@ export const sanitizeStudioGatewaySettings = (
   return {
     url: value.url,
     tokenConfigured: value.token.length > 0,
+    token: value.token,
   };
 };
 

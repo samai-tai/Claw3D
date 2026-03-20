@@ -1,5 +1,6 @@
 export type CatTopiaVarietyLevel = "low" | "medium" | "high";
 export type CatTopiaActivityLevel = "low" | "medium" | "high";
+export type CatTopiaSpawnRatePerHour = 2 | 4 | 6;
 export type CatTopiaCuddleLevel =
   | "cuddle_city"
   | "express_lane"
@@ -12,6 +13,8 @@ export type CatTopiaSettings = {
   catActivityLevel: CatTopiaActivityLevel;
   catCuddleLevel: CatTopiaCuddleLevel;
   catNamingConvention: string;
+  catSpawnRatePerHour: CatTopiaSpawnRatePerHour;
+  maxSpawnedCatsPerSession: number;
 };
 
 export type CatTopiaCuddleProfile = {
@@ -24,6 +27,8 @@ export type CatTopiaCuddleProfile = {
 export const CAT_TOPIA_STORAGE_KEY = "openclaw-cat-topia-settings-v1";
 export const CAT_TOPIA_MAIN_NAME_MAX_CHARS = 12;
 export const CAT_TOPIA_NAMING_CONVENTION_MAX_CHARS = 20;
+export const CAT_TOPIA_MIN_SESSION_CAT_CAP = 1;
+export const CAT_TOPIA_MAX_SESSION_CAT_CAP = 50;
 
 export const CAT_TOPIA_NAMING_PRESETS = [
   "funny",
@@ -40,6 +45,8 @@ export const CAT_TOPIA_DEFAULT_SETTINGS: CatTopiaSettings = {
   catActivityLevel: "medium",
   catCuddleLevel: "normal",
   catNamingConvention: "funny",
+  catSpawnRatePerHour: 6,
+  maxSpawnedCatsPerSession: 11,
 };
 
 const clampString = (value: string, maxChars: number): string =>
@@ -61,6 +68,18 @@ const normalizeActivityLevel = (value: unknown): CatTopiaActivityLevel =>
     ? value
     : CAT_TOPIA_DEFAULT_SETTINGS.catActivityLevel;
 
+const normalizeSpawnRatePerHour = (value: unknown): CatTopiaSpawnRatePerHour => {
+  const numeric =
+    typeof value === "number"
+      ? value
+      : typeof value === "string"
+        ? Number(value.trim())
+        : Number.NaN;
+  return numeric === 2 || numeric === 4 || numeric === 6
+    ? numeric
+    : CAT_TOPIA_DEFAULT_SETTINGS.catSpawnRatePerHour;
+};
+
 const normalizeCuddleLevel = (value: unknown): CatTopiaCuddleLevel =>
   value === "cuddle_city" ||
   value === "express_lane" ||
@@ -77,6 +96,23 @@ const normalizeNamingConvention = (value: unknown): string => {
   return normalized || CAT_TOPIA_DEFAULT_SETTINGS.catNamingConvention;
 };
 
+const normalizeSessionCatCap = (value: unknown): number => {
+  const numeric =
+    typeof value === "number"
+      ? value
+      : typeof value === "string"
+        ? Number(value.trim())
+        : Number.NaN;
+  if (!Number.isFinite(numeric)) {
+    return CAT_TOPIA_DEFAULT_SETTINGS.maxSpawnedCatsPerSession;
+  }
+  const rounded = Math.round(numeric);
+  return Math.max(
+    CAT_TOPIA_MIN_SESSION_CAT_CAP,
+    Math.min(CAT_TOPIA_MAX_SESSION_CAT_CAP, rounded),
+  );
+};
+
 export const normalizeCatTopiaSettings = (
   value: Partial<CatTopiaSettings> | null | undefined,
 ): CatTopiaSettings => ({
@@ -85,12 +121,32 @@ export const normalizeCatTopiaSettings = (
   catActivityLevel: normalizeActivityLevel(value?.catActivityLevel),
   catCuddleLevel: normalizeCuddleLevel(value?.catCuddleLevel),
   catNamingConvention: normalizeNamingConvention(value?.catNamingConvention),
+  catSpawnRatePerHour: normalizeSpawnRatePerHour(value?.catSpawnRatePerHour),
+  maxSpawnedCatsPerSession: normalizeSessionCatCap(value?.maxSpawnedCatsPerSession),
 });
 
 export const resolveSpawnedCatActivityMultiplier = (
   level: CatTopiaActivityLevel,
 ): number =>
   level === "low" ? 0.75 : level === "high" ? 1.5 : 1;
+
+const randomInRangeInclusive = (min: number, max: number): number => {
+  const low = Math.min(min, max);
+  const high = Math.max(min, max);
+  return low + Math.floor(Math.random() * (high - low + 1));
+};
+
+export const randomCatSpawnIntervalMsForRate = (
+  catsPerHour: CatTopiaSpawnRatePerHour,
+): number => {
+  if (catsPerHour === 2) {
+    return randomInRangeInclusive(25 * 60_000, 35 * 60_000);
+  }
+  if (catsPerHour === 4) {
+    return randomInRangeInclusive(12 * 60_000, 18 * 60_000);
+  }
+  return randomInRangeInclusive(8 * 60_000, 12 * 60_000);
+};
 
 export const resolveCatCuddleProfile = (
   level: CatTopiaCuddleLevel,
