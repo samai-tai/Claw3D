@@ -6,6 +6,7 @@ import {
   clearGatewayBrowserSessionStorage,
   type GatewayHelloOk,
 } from "./openclaw/GatewayBrowserClient";
+import { DEFAULT_MAIN_SESSION_KEY } from "@/lib/agents/constants";
 import type {
   StudioGatewaySettings,
   StudioSettings,
@@ -66,7 +67,7 @@ export const parseGatewayFrame = (raw: string): GatewayFrame | null => {
 
 export const buildAgentMainSessionKey = (agentId: string, mainKey: string) => {
   const trimmedAgent = agentId.trim();
-  const trimmedKey = mainKey.trim() || "main";
+  const trimmedKey = mainKey.trim() || DEFAULT_MAIN_SESSION_KEY;
   return `agent:${trimmedAgent}:${trimmedKey}`;
 };
 

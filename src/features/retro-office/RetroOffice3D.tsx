@@ -211,7 +211,9 @@ import {
 } from "@/lib/office/garfield";
 import {
   CAT_TOPIA_DEFAULT_SETTINGS,
+  CAT_TOPIA_MAX_SESSION_CAT_CAP,
   CAT_TOPIA_MAIN_NAME_MAX_CHARS,
+  CAT_TOPIA_MIN_SESSION_CAT_CAP,
   CAT_TOPIA_NAMING_CONVENTION_MAX_CHARS,
   CAT_TOPIA_NAMING_PRESETS,
   normalizeCatTopiaSettings,
@@ -2578,6 +2580,8 @@ type CatTopiaHelpField =
   | "mainCatName"
   | "catVariety"
   | "catActivityLevel"
+  | "catSpawnRatePerHour"
+  | "maxSpawnedCatsPerSession"
   | "catCuddleLevel"
   | "catNamingConvention";
 
@@ -2619,6 +2623,26 @@ const CAT_TOPIA_HELP_COPY: Record<
       "High: spawned cats move at 150% speed.",
     ],
     note: "This updates existing spawned cats too.",
+  },
+  catSpawnRatePerHour: {
+    title: "New Cats Spawn Per Hour",
+    summary: "Controls how often new cats are created over time.",
+    meanings: [
+      "2 per hour: relaxed pace, fewer new cats.",
+      "4 per hour: balanced pace.",
+      "6 per hour: fastest growth in this mode.",
+    ],
+    note: "Changing this takes effect immediately for the next spawn timer.",
+  },
+  maxSpawnedCatsPerSession: {
+    title: "Total New Cats Per Session",
+    summary: "Sets the hard cap for how many new cats can spawn this session.",
+    meanings: [
+      "Range is 1 to 50.",
+      "Lower value: colony stops growing sooner.",
+      "Higher value: colony can keep expanding longer.",
+    ],
+    note: "This updates instantly. If current count is already above cap, no new cats will spawn until count drops below the limit.",
   },
   catCuddleLevel: {
     title: "Cat Cuddle Level",
@@ -7462,6 +7486,72 @@ export function RetroOffice3D({
                     <option value="medium">Medium (100%)</option>
                     <option value="high">High (150%)</option>
                   </select>
+                </label>
+
+                <label className="block">
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <span className="block text-[10px] font-semibold uppercase tracking-[0.16em] text-amber-400/80">
+                      New Cats Spawn / Hour
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setCatTopiaHelpField("catSpawnRatePerHour")}
+                      title="What does this setting do?"
+                      className="flex h-4 w-4 items-center justify-center rounded-full border border-amber-700/60 bg-[#1f170f] text-[10px] font-bold leading-none text-amber-300/90 transition-colors hover:border-amber-500/80 hover:text-amber-200"
+                    >
+                      i
+                    </button>
+                  </div>
+                  <select
+                    value={resolvedCatTopiaSettings.catSpawnRatePerHour}
+                    onChange={(event) =>
+                      onCatTopiaSettingsChange?.({
+                        catSpawnRatePerHour: Number(
+                          event.target.value,
+                        ) as CatTopiaSettings["catSpawnRatePerHour"],
+                      })
+                    }
+                    className="w-full rounded-md border border-amber-800/30 bg-[#120e08] px-2 py-2 text-[11px] text-amber-100 outline-none transition-colors focus:border-amber-500/45"
+                  >
+                    <option value={2}>2</option>
+                    <option value={4}>4</option>
+                    <option value={6}>6</option>
+                  </select>
+                </label>
+
+                <label className="block">
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <span className="block text-[10px] font-semibold uppercase tracking-[0.16em] text-amber-400/80">
+                      Session Cat Cap
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCatTopiaHelpField("maxSpawnedCatsPerSession")
+                      }
+                      title="What does this setting do?"
+                      className="flex h-4 w-4 items-center justify-center rounded-full border border-amber-700/60 bg-[#1f170f] text-[10px] font-bold leading-none text-amber-300/90 transition-colors hover:border-amber-500/80 hover:text-amber-200"
+                    >
+                      i
+                    </button>
+                  </div>
+                  <input
+                    type="number"
+                    min={CAT_TOPIA_MIN_SESSION_CAT_CAP}
+                    max={CAT_TOPIA_MAX_SESSION_CAT_CAP}
+                    step={1}
+                    value={resolvedCatTopiaSettings.maxSpawnedCatsPerSession}
+                    onChange={(event) =>
+                      onCatTopiaSettingsChange?.({
+                        maxSpawnedCatsPerSession: Number(event.target.value),
+                      })
+                    }
+                    className="w-full rounded-md border border-amber-800/30 bg-[#120e08] px-2 py-2 text-[11px] text-amber-100 outline-none transition-colors focus:border-amber-500/45"
+                  />
+                  <div className="mt-1 text-[10px] text-amber-500/65">
+                    Allowed range: {CAT_TOPIA_MIN_SESSION_CAT_CAP} to{" "}
+                    {CAT_TOPIA_MAX_SESSION_CAT_CAP}.
+                  </div>
                 </label>
 
                 <label className="block">

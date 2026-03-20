@@ -61,7 +61,6 @@ import {
   parseCatNamesMarkdown,
   pickRandomCatName,
   randomCatAppearance,
-  randomCatSpawnIntervalMs,
 } from "@/lib/office/catColony";
 import {
   CAT_TOPIA_DEFAULT_SETTINGS,
@@ -70,6 +69,7 @@ import {
   applyCatNamingConvention,
   claimUniqueCatName,
   normalizeCatTopiaSettings,
+  randomCatSpawnIntervalMsForRate,
   resolveSpawnedCatActivityMultiplier,
   type CatTopiaSettings,
 } from "@/lib/office/catTopia";
@@ -773,7 +773,10 @@ export function OfficeScreen() {
     new Date().toISOString().slice(0, 10),
   );
   const syntheticCatNextSpawnAtRef = useRef(
-    Date.now() + randomCatSpawnIntervalMs(getCatColonySpawnSettings()),
+    Date.now() +
+      randomCatSpawnIntervalMsForRate(
+        CAT_TOPIA_DEFAULT_SETTINGS.catSpawnRatePerHour,
+      ),
   );
   const deskMonitorCacheRef = useRef<
     Map<string, { agent: AgentState; monitor: OfficeDeskMonitor }>
@@ -1043,7 +1046,14 @@ export function OfficeScreen() {
 
   useEffect(() => {
     if (runtimeHasCompanionCats) return;
-    const settings = getCatColonySpawnSettings();
+    syntheticCatNextSpawnAtRef.current =
+      Date.now() +
+      randomCatSpawnIntervalMsForRate(catTopiaSettings.catSpawnRatePerHour);
+  }, [catTopiaSettings.catSpawnRatePerHour, runtimeHasCompanionCats]);
+
+  useEffect(() => {
+    if (runtimeHasCompanionCats) return;
+    const colonySettings = getCatColonySpawnSettings();
     const tickSpawn = () => {
       const now = Date.now();
       const todayKey = new Date(now).toISOString().slice(0, 10);
@@ -1053,15 +1063,18 @@ export function OfficeScreen() {
       }
       if (now < syntheticCatNextSpawnAtRef.current) return;
       const reachedGlobalLimit =
-        syntheticCatSpawnedCountRef.current >= settings.maxSpawnedCats;
+        syntheticCatSpawnedCountRef.current >=
+        catTopiaSettings.maxSpawnedCatsPerSession;
       if (reachedGlobalLimit) return;
       const reachedDailyLimit =
-        typeof settings.maxSpawnedCatsPerDay === "number" &&
-        settings.maxSpawnedCatsPerDay > 0 &&
-        syntheticCatSpawnedTodayRef.current >= settings.maxSpawnedCatsPerDay;
+        typeof colonySettings.maxSpawnedCatsPerDay === "number" &&
+        colonySettings.maxSpawnedCatsPerDay > 0 &&
+        syntheticCatSpawnedTodayRef.current >=
+          colonySettings.maxSpawnedCatsPerDay;
       if (reachedDailyLimit) {
         syntheticCatNextSpawnAtRef.current =
-          now + randomCatSpawnIntervalMs(settings);
+          now +
+          randomCatSpawnIntervalMsForRate(catTopiaSettings.catSpawnRatePerHour);
         return;
       }
 
@@ -1096,7 +1109,9 @@ export function OfficeScreen() {
       setSyntheticCompanionCats((previous) => [...previous, nextCat]);
       syntheticCatSpawnedCountRef.current += 1;
       syntheticCatSpawnedTodayRef.current += 1;
-      syntheticCatNextSpawnAtRef.current = now + randomCatSpawnIntervalMs(settings);
+      syntheticCatNextSpawnAtRef.current =
+        now +
+        randomCatSpawnIntervalMsForRate(catTopiaSettings.catSpawnRatePerHour);
     };
 
     tickSpawn();
@@ -1108,7 +1123,9 @@ export function OfficeScreen() {
     catNamePool,
     catTopiaSettings.catActivityLevel,
     catTopiaSettings.catNamingConvention,
+    catTopiaSettings.catSpawnRatePerHour,
     catTopiaSettings.catVariety,
+    catTopiaSettings.maxSpawnedCatsPerSession,
     runtimeHasCompanionCats,
     syntheticCompanionCats,
   ]);

@@ -30,6 +30,9 @@ const injectAuthToken = (params, token) => {
   const auth = isObject(next.auth) ? { ...next.auth } : {};
   auth.token = token;
   next.auth = auth;
+  if (Object.prototype.hasOwnProperty.call(next, "device")) {
+    delete next.device;
+  }
   return next;
 };
 
@@ -129,13 +132,12 @@ function createGatewayProxy(options) {
     };
 
     const forwardConnectFrame = (frame) => {
-      const browserHasAuth =
+      const browserHasExplicitAuth =
         hasNonEmptyToken(frame.params) ||
         hasNonEmptyPassword(frame.params) ||
-        hasNonEmptyDeviceToken(frame.params) ||
-        hasCompleteDeviceAuth(frame.params);
+        hasNonEmptyDeviceToken(frame.params);
 
-      if (!upstreamToken && !browserHasAuth) {
+      if (!upstreamToken && !browserHasExplicitAuth) {
         sendConnectError(
           "studio.gateway_token_missing",
           "Upstream gateway token is not configured on the Studio host."
@@ -143,7 +145,7 @@ function createGatewayProxy(options) {
         return;
       }
 
-      const connectFrame = browserHasAuth
+      const connectFrame = browserHasExplicitAuth
         ? frame
         : {
             ...frame,
