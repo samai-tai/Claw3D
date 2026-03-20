@@ -15,6 +15,8 @@ export const AgentModel = memo(function AgentModel({
   name,
   status,
   color,
+  avatarKind = "human",
+  catAppearance,
   agentsRef,
   agentLookupRef,
   onHover,
@@ -52,7 +54,16 @@ export const AgentModel = memo(function AgentModel({
   const speechBubbleMatRef = useRef<THREE.MeshBasicMaterial>(null);
   const awayBubbleRef = useRef<THREE.Group>(null);
   const bodyMatRef = useRef<THREE.MeshLambertMaterial>(null);
+  const catHeadRef = useRef<THREE.Group>(null);
+  const catTailRef = useRef<THREE.Group>(null);
   const pos = useRef(new THREE.Vector3(0, 0, 0));
+
+  const catBaseCoatColor = catAppearance?.baseCoatColor ?? "#d0831f";
+  const catAccentCoatColor = catAppearance?.accentCoatColor ?? "#f6c87b";
+  const catEyeColor = catAppearance?.eyeColor ?? "#1f1720";
+  const catPattern = catAppearance?.pattern ?? "solid";
+  const catFurLength = catAppearance?.furLength ?? "short";
+  const catFurScale = catFurLength === "long" ? 1.08 : 1;
 
   useFrame(() => {
     const agent =
@@ -61,7 +72,11 @@ export const AgentModel = memo(function AgentModel({
     if (!agent || !groupRef.current) return;
 
     const [wx, , wz] = toWorld(agent.x, agent.y);
-    pos.current.set(wx, 0, wz);
+    const baseElevation =
+      avatarKind === "cat" && typeof agent.elevationOffset === "number"
+        ? agent.elevationOffset
+        : 0;
+    pos.current.set(wx, baseElevation, wz);
     groupRef.current.position.lerp(pos.current, 0.15);
 
     const targetY = agent.facing;
@@ -80,39 +95,57 @@ export const AgentModel = memo(function AgentModel({
     const workoutPhase = Math.sin(agent.frame * 0.18 + (agent.phaseOffset ?? 0));
     const workoutPushPhase = Math.sin(agent.frame * 0.18 + (agent.phaseOffset ?? 0) + Math.PI / 2);
     groupRef.current.rotation.z = 0;
-    groupRef.current.rotation.x =
-      agent.state === "sitting"
-        ? -0.15
-        : isWorkout
-          ? workoutStyle === "bike"
-            ? 0.18
-            : workoutStyle === "row"
-              ? -0.12 + Math.max(0, workoutPhase) * 0.08
-              : workoutStyle === "stretch"
-                ? -0.08
-                : workoutStyle === "run"
-                  ? 0.08
-                  : workoutStyle === "box"
-                    ? 0.04
-                    : 0.02
-          : agent.pingPongUntil
-            ? 0.08
-            : 0;
-    const bounce =
-      agent.state === "walking"
-        ? Math.sin(frameValue * WALK_ANIM_SPEED) * 0.04
-        : isWorkout
-          ? workoutStyle === "stretch"
-            ? 0.012 + Math.abs(workoutPhase) * 0.018
-            : workoutStyle === "row"
-              ? 0.015 + Math.abs(workoutPhase) * 0.028
-              : 0.02 + Math.abs(workoutPhase) * 0.04
+    if (avatarKind === "cat") {
+      groupRef.current.rotation.x = agent.state === "walking" ? 0.04 : 0;
+      const bounce =
+        agent.state === "walking"
+          ? Math.sin(frameValue * WALK_ANIM_SPEED * 1.35) * 0.025
           : 0;
-    const breathe =
-      agent.state === "standing" || isWorkout || agent.pingPongUntil
-        ? Math.sin(frameValue * 0.03) * 0.01
-        : 0;
-    groupRef.current.position.y = bounce + breathe;
+      const breathe = Math.sin(frameValue * 0.05) * 0.006;
+      groupRef.current.position.y = baseElevation + bounce + breathe;
+      if (catHeadRef.current) {
+        catHeadRef.current.rotation.z = Math.sin(agent.frame * 0.05) * 0.05;
+      }
+      if (catTailRef.current) {
+        catTailRef.current.rotation.x = -0.28;
+        catTailRef.current.rotation.y = Math.sin(agent.frame * 0.08) * 0.45;
+        catTailRef.current.rotation.z = Math.sin(agent.frame * 0.09) * 0.08;
+      }
+    } else {
+      groupRef.current.rotation.x =
+        agent.state === "sitting"
+          ? -0.15
+          : isWorkout
+            ? workoutStyle === "bike"
+              ? 0.18
+              : workoutStyle === "row"
+                ? -0.12 + Math.max(0, workoutPhase) * 0.08
+                : workoutStyle === "stretch"
+                  ? -0.08
+                  : workoutStyle === "run"
+                    ? 0.08
+                    : workoutStyle === "box"
+                      ? 0.04
+                      : 0.02
+            : agent.pingPongUntil
+              ? 0.08
+              : 0;
+      const bounce =
+        agent.state === "walking"
+          ? Math.sin(frameValue * WALK_ANIM_SPEED) * 0.04
+          : isWorkout
+            ? workoutStyle === "stretch"
+              ? 0.012 + Math.abs(workoutPhase) * 0.018
+              : workoutStyle === "row"
+                ? 0.015 + Math.abs(workoutPhase) * 0.028
+                : 0.02 + Math.abs(workoutPhase) * 0.04
+            : 0;
+      const breathe =
+        agent.state === "standing" || isWorkout || agent.pingPongUntil
+          ? Math.sin(frameValue * 0.03) * 0.01
+          : 0;
+      groupRef.current.position.y = bounce + breathe;
+    }
 
     if (leftArmRef.current) {
       leftArmRef.current.rotation.x = 0;
@@ -549,6 +582,19 @@ export const AgentModel = memo(function AgentModel({
         : "#8dc4ff"
     : "transparent";
   const speechBubbleBorderInset = activeSpeechBubble ? 0.03 : 0;
+  const displayName = name.trim();
+  const nameLength = displayName.length;
+  const nameplateWidth = Math.max(1.06, 0.64 + nameLength * 0.067);
+  const nameplateStripeWidth = 0.028;
+  const nameplateStatusDotRadius = 0.052;
+  const nameplateTextLeft = -nameplateWidth / 2 + nameplateStripeWidth + 0.12;
+  const nameplateTextRight =
+    nameplateWidth / 2 - (nameplateStatusDotRadius * 2 + 0.125);
+  const nameplateTextCenterX = (nameplateTextLeft + nameplateTextRight) / 2;
+  const nameplateTextMaxWidth = Math.max(
+    0.3,
+    nameplateTextRight - nameplateTextLeft,
+  );
 
   return (
     <group
@@ -569,10 +615,155 @@ export const AgentModel = memo(function AgentModel({
         onContextMenu?.(agentId, nativeEvent.clientX, nativeEvent.clientY);
       }}
     >
-      <mesh position={[0, 0.001, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+      <mesh
+        position={[0, avatarKind === "cat" ? 0.012 : 0.001, 0]}
+        rotation={[-Math.PI / 2, 0, 0]}
+        renderOrder={avatarKind === "cat" ? 500 : 0}
+      >
         <circleGeometry args={[0.12, 12]} />
-        <meshBasicMaterial color="#000" transparent opacity={0.2} />
+        <meshBasicMaterial
+          color="#000"
+          transparent
+          opacity={0.2}
+          depthWrite={false}
+        />
       </mesh>
+      <group visible={avatarKind === "cat"} position={[0, -0.115, 0]}>
+        <group
+          ref={catTailRef}
+          position={[0, 0.22, -0.13]}
+          rotation={[-0.26, 0, 0]}
+          scale={[catFurLength === "long" ? 1.12 : 1, 1, 1]}
+        >
+          <mesh position={[0, 0.08, -0.02]}>
+            <cylinderGeometry args={[0.02, 0.025, 0.18, 12]} />
+            <meshLambertMaterial color={catBaseCoatColor} />
+          </mesh>
+          <mesh position={[0, 0.17, -0.02]}>
+            <sphereGeometry args={[0.024, 10, 10]} />
+            <meshLambertMaterial color={catAccentCoatColor} />
+          </mesh>
+        </group>
+        <mesh position={[0, 0.2, 0]} scale={[catFurScale, catFurScale, catFurScale]}>
+          <boxGeometry args={[0.22, 0.11, 0.28]} />
+          <meshLambertMaterial color={catBaseCoatColor} />
+        </mesh>
+        <mesh position={[0, 0.2, 0.01]} scale={[catFurScale, catFurScale, catFurScale]}>
+          <boxGeometry args={[0.17, 0.08, 0.2]} />
+          <meshLambertMaterial color={catAccentCoatColor} />
+        </mesh>
+        <mesh position={[0, 0.255, 0.13]} scale={[catFurScale, catFurScale, catFurScale]}>
+          <boxGeometry args={[0.14, 0.11, 0.12]} />
+          <meshLambertMaterial color={catBaseCoatColor} />
+        </mesh>
+        <group
+          ref={catHeadRef}
+          position={[0, 0.255, 0.13]}
+          scale={[catFurScale, catFurScale, catFurScale]}
+        >
+          <mesh position={[-0.04, 0.07, 0]}>
+            <coneGeometry args={[0.028, 0.06, 6]} />
+            <meshLambertMaterial color={catBaseCoatColor} />
+          </mesh>
+          <mesh position={[0.04, 0.07, 0]}>
+            <coneGeometry args={[0.028, 0.06, 6]} />
+            <meshLambertMaterial color={catBaseCoatColor} />
+          </mesh>
+          <mesh position={[-0.04, 0.072, 0.008]}>
+            <coneGeometry args={[0.014, 0.03, 6]} />
+            <meshLambertMaterial color="#f4b0a6" />
+          </mesh>
+          <mesh position={[0.04, 0.072, 0.008]}>
+            <coneGeometry args={[0.014, 0.03, 6]} />
+            <meshLambertMaterial color="#f4b0a6" />
+          </mesh>
+        </group>
+        {catPattern === "patchy" ? (
+          <>
+            <mesh position={[-0.05, 0.23, 0.06]}>
+              <boxGeometry args={[0.06, 0.04, 0.03]} />
+              <meshLambertMaterial color={catAccentCoatColor} />
+            </mesh>
+            <mesh position={[0.06, 0.195, -0.02]}>
+              <boxGeometry args={[0.05, 0.03, 0.05]} />
+              <meshLambertMaterial color={catAccentCoatColor} />
+            </mesh>
+          </>
+        ) : null}
+        {catPattern === "spotted" ? (
+          <>
+            <mesh position={[-0.05, 0.21, 0.03]}>
+              <sphereGeometry args={[0.014, 8, 8]} />
+              <meshLambertMaterial color={catAccentCoatColor} />
+            </mesh>
+            <mesh position={[0.038, 0.22, -0.02]}>
+              <sphereGeometry args={[0.012, 8, 8]} />
+              <meshLambertMaterial color={catAccentCoatColor} />
+            </mesh>
+            <mesh position={[0.006, 0.19, 0.09]}>
+              <sphereGeometry args={[0.012, 8, 8]} />
+              <meshLambertMaterial color={catAccentCoatColor} />
+            </mesh>
+          </>
+        ) : null}
+        {catPattern === "tabby" ? (
+          <>
+            <mesh position={[-0.04, 0.21, 0.06]}>
+              <boxGeometry args={[0.01, 0.06, 0.02]} />
+              <meshLambertMaterial color={catAccentCoatColor} />
+            </mesh>
+            <mesh position={[0, 0.22, 0.06]}>
+              <boxGeometry args={[0.01, 0.06, 0.02]} />
+              <meshLambertMaterial color={catAccentCoatColor} />
+            </mesh>
+            <mesh position={[0.04, 0.21, 0.06]}>
+              <boxGeometry args={[0.01, 0.06, 0.02]} />
+              <meshLambertMaterial color={catAccentCoatColor} />
+            </mesh>
+          </>
+        ) : null}
+        <mesh position={[-0.033, 0.267, 0.193]}>
+          <sphereGeometry args={[0.012, 10, 10]} />
+          <meshBasicMaterial color={catEyeColor} />
+        </mesh>
+        <mesh position={[0.033, 0.267, 0.193]}>
+          <sphereGeometry args={[0.012, 10, 10]} />
+          <meshBasicMaterial color={catEyeColor} />
+        </mesh>
+        <mesh position={[-0.028, 0.272, 0.2]}>
+          <sphereGeometry args={[0.0036, 8, 8]} />
+          <meshBasicMaterial color="#fff" />
+        </mesh>
+        <mesh position={[0.038, 0.272, 0.2]}>
+          <sphereGeometry args={[0.0036, 8, 8]} />
+          <meshBasicMaterial color="#fff" />
+        </mesh>
+        <mesh position={[0, 0.248, 0.198]}>
+          <sphereGeometry args={[0.01, 8, 8]} />
+          <meshBasicMaterial color="#f59ea9" />
+        </mesh>
+        <mesh position={[0, 0.233, 0.2]}>
+          <boxGeometry args={[0.022, 0.01, 0.008]} />
+          <meshBasicMaterial color="#7a3f3f" />
+        </mesh>
+        <mesh position={[-0.075, 0.154, 0.09]}>
+          <boxGeometry args={[0.052, 0.08, 0.052]} />
+          <meshLambertMaterial color={catBaseCoatColor} />
+        </mesh>
+        <mesh position={[0.075, 0.154, 0.09]}>
+          <boxGeometry args={[0.052, 0.08, 0.052]} />
+          <meshLambertMaterial color={catBaseCoatColor} />
+        </mesh>
+        <mesh position={[-0.07, 0.15, -0.1]}>
+          <boxGeometry args={[0.056, 0.08, 0.056]} />
+          <meshLambertMaterial color={catBaseCoatColor} />
+        </mesh>
+        <mesh position={[0.07, 0.15, -0.1]}>
+          <boxGeometry args={[0.056, 0.08, 0.056]} />
+          <meshLambertMaterial color={catBaseCoatColor} />
+        </mesh>
+      </group>
+      <group visible={avatarKind !== "cat"}>
       <group ref={rightLegRef} position={[-0.045, 0.1, 0]}>
         <mesh>
           <boxGeometry args={[0.07, 0.14, 0.08]} />
@@ -741,6 +932,7 @@ export const AgentModel = memo(function AgentModel({
         <boxGeometry args={[0.014, 0.014, 0.01]} />
         <meshBasicMaterial color="#9c4a4a" />
       </mesh>
+      </group>
       <mesh
         ref={pulseRingRef}
         position={[0, 0.005, 0]}
@@ -759,27 +951,36 @@ export const AgentModel = memo(function AgentModel({
       {!activeSpeechBubble && name ? (
         <Billboard position={[0, 1.05, 0]}>
           <mesh position={[0, 0, -0.001]}>
-            <planeGeometry args={[0.82, 0.24]} />
+            <planeGeometry args={[nameplateWidth, 0.24]} />
             <meshBasicMaterial color="#080c14" transparent opacity={0.9} />
           </mesh>
-          <mesh position={[-0.392, 0, 0]}>
-            <planeGeometry args={[0.028, 0.24]} />
+          <mesh
+            position={[-nameplateWidth / 2 + nameplateStripeWidth / 2, 0, 0]}
+          >
+            <planeGeometry args={[nameplateStripeWidth, 0.24]} />
             <meshBasicMaterial color={color} />
           </mesh>
-          <mesh position={[0.355, 0, 0]}>
-            <circleGeometry args={[0.052, 14]} />
+          <mesh
+            position={[
+              nameplateWidth / 2 - nameplateStatusDotRadius - 0.02,
+              0,
+              0,
+            ]}
+          >
+            <circleGeometry args={[nameplateStatusDotRadius, 14]} />
             <meshBasicMaterial ref={statusDotMatRef} color="#ef4444" />
           </mesh>
           <Text
-            position={[-0.02, 0, 0.001]}
+            position={[nameplateTextCenterX, 0, 0.001]}
             fontSize={0.16}
             color="#e8dfc0"
             anchorX="center"
             anchorY="middle"
-            maxWidth={0.68}
+            maxWidth={nameplateTextMaxWidth}
+            whiteSpace="nowrap"
             font={undefined}
           >
-            {name}
+            {displayName}
           </Text>
         </Billboard>
       ) : null}

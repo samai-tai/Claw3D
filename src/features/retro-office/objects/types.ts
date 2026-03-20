@@ -30,6 +30,8 @@ export type AgentModelProps = {
   name: string;
   status: OfficeAgent["status"];
   color: string;
+  avatarKind?: OfficeAgent["avatarKind"];
+  catAppearance?: OfficeAgent["catAppearance"];
   agentsRef: RefObject<RenderAgent[]>;
   agentLookupRef?: RefObject<Map<string, RenderAgent>>;
   onHover?: (id: string) => void;
