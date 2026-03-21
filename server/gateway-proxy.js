@@ -137,7 +137,8 @@ function createGatewayProxy(options) {
       const browserHasExplicitAuth =
         hasNonEmptyToken(frame.params) ||
         hasNonEmptyPassword(frame.params) ||
-        hasNonEmptyDeviceToken(frame.params);
+        hasNonEmptyDeviceToken(frame.params) ||
+        hasCompleteDeviceAuth(frame.params);
 
       if (!upstreamToken && !browserHasExplicitAuth) {
         sendConnectError(
