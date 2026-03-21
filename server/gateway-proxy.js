@@ -134,11 +134,13 @@ function createGatewayProxy(options) {
     };
 
     const forwardConnectFrame = (frame) => {
-      const browserHasExplicitAuth =
+      const browserHasCredentialAuth =
         hasNonEmptyToken(frame.params) ||
         hasNonEmptyPassword(frame.params) ||
-        hasNonEmptyDeviceToken(frame.params) ||
-        hasCompleteDeviceAuth(frame.params);
+        hasNonEmptyDeviceToken(frame.params);
+      const browserHasCompleteDeviceAuth = hasCompleteDeviceAuth(frame.params);
+      const browserHasExplicitAuth =
+        browserHasCredentialAuth || (!upstreamToken && browserHasCompleteDeviceAuth);
 
       if (!upstreamToken && !browserHasExplicitAuth) {
         sendConnectError(
