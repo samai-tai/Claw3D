@@ -11,12 +11,24 @@ import { toWorld } from "@/features/retro-office/core/geometry";
 import type { JanitorActor, RenderAgent } from "@/features/retro-office/core/types";
 import { AgentModelProps } from "@/features/retro-office/objects/types";
 
+const MAX_SPEECH_BUBBLE_CHARS = 140;
+const MAX_SPEECH_BUBBLE_LINES = 5;
+const MAX_SPEECH_BUBBLE_HEIGHT = 1.56;
+
+const truncateSpeechBubbleText = (value: string): string => {
+  const compact = value.replace(/\s+/g, " ").trim();
+  if (compact.length <= MAX_SPEECH_BUBBLE_CHARS) return compact;
+  return `${compact.slice(0, MAX_SPEECH_BUBBLE_CHARS - 1).trimEnd()}…`;
+};
+
 export const AgentModel = memo(function AgentModel({
   agentId,
   name,
   status,
   color,
   avatarKind = "human",
+  animalSpecies = "cat",
+  animalAppearance,
   catAppearance,
   appearance,
   agentsRef,
@@ -63,12 +75,14 @@ export const AgentModel = memo(function AgentModel({
     () => appearance ?? createDefaultAgentAvatarProfile(agentId),
     [agentId, appearance]
   );
+  const isAnimalAvatar = avatarKind === "cat" || avatarKind === "animal";
+  const resolvedAnimalAppearance = animalAppearance ?? catAppearance;
 
-  const catBaseCoatColor = catAppearance?.baseCoatColor ?? "#d0831f";
-  const catAccentCoatColor = catAppearance?.accentCoatColor ?? "#f6c87b";
-  const catEyeColor = catAppearance?.eyeColor ?? "#1f1720";
-  const catPattern = catAppearance?.pattern ?? "solid";
-  const catFurLength = catAppearance?.furLength ?? "short";
+  const catBaseCoatColor = resolvedAnimalAppearance?.baseCoatColor ?? "#d0831f";
+  const catAccentCoatColor = resolvedAnimalAppearance?.accentCoatColor ?? "#f6c87b";
+  const catEyeColor = resolvedAnimalAppearance?.eyeColor ?? "#1f1720";
+  const catPattern = resolvedAnimalAppearance?.pattern ?? "solid";
+  const catFurLength = resolvedAnimalAppearance?.furLength ?? "short";
   const catFurScale = catFurLength === "long" ? 1.08 : 1;
 
   useFrame(() => {
@@ -79,7 +93,7 @@ export const AgentModel = memo(function AgentModel({
 
     const [wx, , wz] = toWorld(agent.x, agent.y);
     const baseElevation =
-      avatarKind === "cat" && typeof agent.elevationOffset === "number"
+      isAnimalAvatar && typeof agent.elevationOffset === "number"
         ? agent.elevationOffset
         : 0;
     pos.current.set(wx, baseElevation, wz);
@@ -101,21 +115,48 @@ export const AgentModel = memo(function AgentModel({
     const workoutPhase = Math.sin(agent.frame * 0.18 + (agent.phaseOffset ?? 0));
     const workoutPushPhase = Math.sin(agent.frame * 0.18 + (agent.phaseOffset ?? 0) + Math.PI / 2);
     groupRef.current.rotation.z = 0;
-    if (avatarKind === "cat") {
-      groupRef.current.rotation.x = agent.state === "walking" ? 0.04 : 0;
+    if (isAnimalAvatar) {
+      const species = animalSpecies ?? "cat";
+      const isWalking = agent.state === "walking";
+      const duckMode = species === "duck";
+      const monkeyMode = species === "monkey";
+      const snakeMode = species === "snake";
+      groupRef.current.rotation.x = isWalking ? (snakeMode ? 0.01 : 0.04) : 0;
       const bounce =
-        agent.state === "walking"
-          ? Math.sin(frameValue * WALK_ANIM_SPEED * 1.35) * 0.025
+        isWalking
+          ? snakeMode
+            ? Math.sin(frameValue * WALK_ANIM_SPEED * 1.1) * 0.006
+            : duckMode
+              ? Math.sin(frameValue * WALK_ANIM_SPEED * 1.25) * 0.012
+              : monkeyMode
+                ? Math.sin(frameValue * WALK_ANIM_SPEED * 1.6) * 0.03
+                : Math.sin(frameValue * WALK_ANIM_SPEED * 1.35) * 0.025
           : 0;
       const breathe = Math.sin(frameValue * 0.05) * 0.006;
       groupRef.current.position.y = baseElevation + bounce + breathe;
+      if (duckMode) {
+        groupRef.current.rotation.z =
+          isWalking ? Math.sin(frameValue * WALK_ANIM_SPEED * 1.6) * 0.08 : 0;
+      } else if (monkeyMode) {
+        groupRef.current.rotation.z =
+          isWalking ? Math.sin(frameValue * WALK_ANIM_SPEED * 1.8) * 0.06 : 0;
+      } else if (snakeMode) {
+        groupRef.current.rotation.z =
+          isWalking ? Math.sin(frameValue * WALK_ANIM_SPEED * 2.2) * 0.12 : 0;
+      }
       if (catHeadRef.current) {
-        catHeadRef.current.rotation.z = Math.sin(agent.frame * 0.05) * 0.05;
+        catHeadRef.current.rotation.z = snakeMode
+          ? Math.sin(agent.frame * 0.08) * 0.12
+          : Math.sin(agent.frame * 0.05) * 0.05;
       }
       if (catTailRef.current) {
-        catTailRef.current.rotation.x = -0.28;
-        catTailRef.current.rotation.y = Math.sin(agent.frame * 0.08) * 0.45;
-        catTailRef.current.rotation.z = Math.sin(agent.frame * 0.09) * 0.08;
+        catTailRef.current.rotation.x = snakeMode ? -0.04 : -0.28;
+        catTailRef.current.rotation.y = snakeMode
+          ? Math.sin(agent.frame * 0.15) * 0.75
+          : Math.sin(agent.frame * 0.08) * 0.45;
+        catTailRef.current.rotation.z = snakeMode
+          ? Math.sin(agent.frame * 0.2) * 0.14
+          : Math.sin(agent.frame * 0.09) * 0.08;
       }
     } else {
       groupRef.current.rotation.x =
@@ -553,15 +594,15 @@ export const AgentModel = memo(function AgentModel({
         : "...";
   const activeSpeechBubble = showSpeech && Boolean(speechText?.trim());
   const normalizedSpeechBubbleText = activeSpeechBubble
-    ? resolvedSpeechText.replace(/\s+/g, " ").trim()
+    ? truncateSpeechBubbleText(resolvedSpeechText)
     : resolvedSpeechText;
   const speechBubbleDisplayText = normalizedSpeechBubbleText;
   const speechBubbleTextLength = speechBubbleDisplayText.length;
   const speechBubbleWidth = activeSpeechBubble
-    ? Math.min(4.6, Math.max(1.8, 1.55 + speechBubbleTextLength * 0.018))
+    ? Math.min(3.2, Math.max(1.6, 1.38 + speechBubbleTextLength * 0.013))
     : 0.36;
-  const speechBubblePaddingX = activeSpeechBubble ? 0.34 : 0.06;
-  const speechBubblePaddingY = activeSpeechBubble ? 0.3 : 0.06;
+  const speechBubblePaddingX = activeSpeechBubble ? 0.28 : 0.06;
+  const speechBubblePaddingY = activeSpeechBubble ? 0.24 : 0.06;
   const speechBubbleMaxWidth = Math.max(
     0.24,
     speechBubbleWidth - speechBubblePaddingX,
@@ -572,18 +613,24 @@ export const AgentModel = memo(function AgentModel({
   const estimatedSpeechLines = activeSpeechBubble
     ? Math.max(
         1,
-        Math.ceil(speechBubbleTextLength / estimatedSpeechCharsPerLine),
+        Math.min(
+          MAX_SPEECH_BUBBLE_LINES,
+          Math.ceil(speechBubbleTextLength / estimatedSpeechCharsPerLine),
+        ),
       )
     : 1;
   const speechBubbleHeight = activeSpeechBubble
-    ? Math.max(0.72, estimatedSpeechLines * 0.26 + speechBubblePaddingY)
+    ? Math.min(
+        MAX_SPEECH_BUBBLE_HEIGHT,
+        Math.max(0.58, estimatedSpeechLines * 0.2 + speechBubblePaddingY),
+      )
     : 0.2;
   const speechBubbleFontSize = activeSpeechBubble
-    ? speechBubbleTextLength > 110
-      ? 0.188
+    ? speechBubbleTextLength > 100
+      ? 0.152
       : speechBubbleTextLength > 70
-        ? 0.2
-        : 0.216
+        ? 0.164
+        : 0.176
     : 0.13;
   const speechBubbleTextColor = activeSpeechBubble
     ? "#f8fafc"
@@ -634,9 +681,9 @@ export const AgentModel = memo(function AgentModel({
       }}
     >
       <mesh
-        position={[0, avatarKind === "cat" ? 0.012 : 0.001, 0]}
+        position={[0, isAnimalAvatar ? 0.012 : 0.001, 0]}
         rotation={[-Math.PI / 2, 0, 0]}
-        renderOrder={avatarKind === "cat" ? 500 : 0}
+        renderOrder={isAnimalAvatar ? 500 : 0}
       >
         <circleGeometry args={[0.12, 12]} />
         <meshBasicMaterial
@@ -646,7 +693,7 @@ export const AgentModel = memo(function AgentModel({
           depthWrite={false}
         />
       </mesh>
-      <group visible={avatarKind === "cat"} position={[0, -0.115, 0]}>
+      <group visible={isAnimalAvatar} position={[0, -0.115, 0]}>
         <group
           ref={catTailRef}
           position={[0, 0.22, -0.13]}
@@ -696,6 +743,50 @@ export const AgentModel = memo(function AgentModel({
             <meshLambertMaterial color="#f4b0a6" />
           </mesh>
         </group>
+        {animalSpecies === "duck" ? (
+          <>
+            <mesh position={[0, 0.252, 0.24]}>
+              <boxGeometry args={[0.07, 0.026, 0.04]} />
+              <meshLambertMaterial color="#f59e0b" />
+            </mesh>
+            <mesh position={[-0.042, 0.138, 0.09]}>
+              <boxGeometry args={[0.024, 0.03, 0.075]} />
+              <meshLambertMaterial color="#f59e0b" />
+            </mesh>
+            <mesh position={[0.042, 0.138, 0.09]}>
+              <boxGeometry args={[0.024, 0.03, 0.075]} />
+              <meshLambertMaterial color="#f59e0b" />
+            </mesh>
+          </>
+        ) : null}
+        {animalSpecies === "snake" ? (
+          <>
+            <mesh position={[0, 0.17, 0]} scale={[1.1, 0.62, 1.35]}>
+              <boxGeometry args={[0.22, 0.11, 0.28]} />
+              <meshLambertMaterial color={catBaseCoatColor} />
+            </mesh>
+            <mesh position={[0, 0.24, 0.19]} scale={[1, 0.9, 0.8]}>
+              <sphereGeometry args={[0.038, 10, 10]} />
+              <meshLambertMaterial color={catAccentCoatColor} />
+            </mesh>
+          </>
+        ) : null}
+        {animalSpecies === "monkey" ? (
+          <>
+            <mesh position={[0, 0.24, 0.12]}>
+              <sphereGeometry args={[0.035, 10, 10]} />
+              <meshLambertMaterial color="#f2d4b7" />
+            </mesh>
+            <mesh position={[-0.06, 0.26, 0.12]}>
+              <sphereGeometry args={[0.018, 8, 8]} />
+              <meshLambertMaterial color={catBaseCoatColor} />
+            </mesh>
+            <mesh position={[0.06, 0.26, 0.12]}>
+              <sphereGeometry args={[0.018, 8, 8]} />
+              <meshLambertMaterial color={catBaseCoatColor} />
+            </mesh>
+          </>
+        ) : null}
         {catPattern === "patchy" ? (
           <>
             <mesh position={[-0.05, 0.23, 0.06]}>
@@ -781,7 +872,7 @@ export const AgentModel = memo(function AgentModel({
           <meshLambertMaterial color={catBaseCoatColor} />
         </mesh>
       </group>
-      <group visible={avatarKind !== "cat"}>
+      <group visible={!isAnimalAvatar}>
       <group ref={rightLegRef} position={[-0.045, 0.1, 0]}>
         {bottomStyle === "shorts" ? (
           <>

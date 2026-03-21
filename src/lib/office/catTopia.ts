@@ -1,6 +1,47 @@
+export type ZooSpecies =
+  | "cat"
+  | "dog"
+  | "duck"
+  | "snake"
+  | "horse"
+  | "goat"
+  | "monkey"
+  | "parrot"
+  | "rabbit"
+  | "turtle"
+  | "fox"
+  | "owl"
+  | "penguin"
+  | "alpaca"
+  | "hedgehog"
+  | "frog"
+  | "raccoon";
+
+export const ZOO_SPECIES_OPTIONS = [
+  "cat",
+  "dog",
+  "duck",
+  "snake",
+  "horse",
+  "goat",
+  "monkey",
+  "parrot",
+  "rabbit",
+  "turtle",
+  "fox",
+  "owl",
+  "penguin",
+  "alpaca",
+  "hedgehog",
+  "frog",
+  "raccoon",
+] as const satisfies readonly ZooSpecies[];
+
+export const DEFAULT_ENABLED_ZOO_SPECIES: ZooSpecies[] = ["cat"];
+
 export type CatTopiaVarietyLevel = "low" | "medium" | "high";
 export type CatTopiaActivityLevel = "low" | "medium" | "high";
-export type CatTopiaSpawnRatePerHour = 2 | 4 | 6;
+export type CatTopiaSpawnRatePerHour = number;
 export type CatTopiaCuddleLevel =
   | "cuddle_city"
   | "express_lane"
@@ -15,6 +56,7 @@ export type CatTopiaSettings = {
   catNamingConvention: string;
   catSpawnRatePerHour: CatTopiaSpawnRatePerHour;
   maxSpawnedCatsPerSession: number;
+  enabledSpecies: ZooSpecies[];
 };
 
 export type CatTopiaCuddleProfile = {
@@ -24,11 +66,14 @@ export type CatTopiaCuddleProfile = {
   nudgeScale: number;
 };
 
-export const CAT_TOPIA_STORAGE_KEY = "openclaw-cat-topia-settings-v1";
+export const CAT_TOPIA_STORAGE_KEY = "openclaw-zoo-topia-settings-v1";
+export const CAT_TOPIA_LEGACY_STORAGE_KEY = "openclaw-cat-topia-settings-v1";
 export const CAT_TOPIA_MAIN_NAME_MAX_CHARS = 12;
 export const CAT_TOPIA_NAMING_CONVENTION_MAX_CHARS = 20;
 export const CAT_TOPIA_MIN_SESSION_CAT_CAP = 1;
-export const CAT_TOPIA_MAX_SESSION_CAT_CAP = 50;
+export const CAT_TOPIA_MAX_SESSION_CAT_CAP = 1000;
+export const CAT_TOPIA_MIN_SPAWN_RATE_PER_HOUR = 0;
+export const CAT_TOPIA_MAX_SPAWN_RATE_PER_HOUR = 60;
 
 export const CAT_TOPIA_NAMING_PRESETS = [
   "funny",
@@ -47,6 +92,7 @@ export const CAT_TOPIA_DEFAULT_SETTINGS: CatTopiaSettings = {
   catNamingConvention: "funny",
   catSpawnRatePerHour: 6,
   maxSpawnedCatsPerSession: 11,
+  enabledSpecies: [...DEFAULT_ENABLED_ZOO_SPECIES],
 };
 
 const clampString = (value: string, maxChars: number): string =>
@@ -75,9 +121,14 @@ const normalizeSpawnRatePerHour = (value: unknown): CatTopiaSpawnRatePerHour => 
       : typeof value === "string"
         ? Number(value.trim())
         : Number.NaN;
-  return numeric === 2 || numeric === 4 || numeric === 6
-    ? numeric
-    : CAT_TOPIA_DEFAULT_SETTINGS.catSpawnRatePerHour;
+  if (!Number.isFinite(numeric)) {
+    return CAT_TOPIA_DEFAULT_SETTINGS.catSpawnRatePerHour;
+  }
+  const rounded = Math.round(numeric);
+  return Math.max(
+    CAT_TOPIA_MIN_SPAWN_RATE_PER_HOUR,
+    Math.min(CAT_TOPIA_MAX_SPAWN_RATE_PER_HOUR, rounded),
+  );
 };
 
 const normalizeCuddleLevel = (value: unknown): CatTopiaCuddleLevel =>
@@ -113,6 +164,22 @@ const normalizeSessionCatCap = (value: unknown): number => {
   );
 };
 
+const normalizeEnabledSpecies = (
+  value: unknown,
+  fallback: readonly ZooSpecies[] = DEFAULT_ENABLED_ZOO_SPECIES,
+): ZooSpecies[] => {
+  if (!Array.isArray(value)) return [...fallback];
+  const parsed = value
+    .map((entry) =>
+      typeof entry === "string" ? entry.trim().toLowerCase() : "",
+    )
+    .filter((entry): entry is ZooSpecies =>
+      (ZOO_SPECIES_OPTIONS as readonly string[]).includes(entry),
+    );
+  const unique = Array.from(new Set(parsed));
+  return unique.length > 0 ? unique : [...fallback];
+};
+
 export const normalizeCatTopiaSettings = (
   value: Partial<CatTopiaSettings> | null | undefined,
 ): CatTopiaSettings => ({
@@ -123,6 +190,7 @@ export const normalizeCatTopiaSettings = (
   catNamingConvention: normalizeNamingConvention(value?.catNamingConvention),
   catSpawnRatePerHour: normalizeSpawnRatePerHour(value?.catSpawnRatePerHour),
   maxSpawnedCatsPerSession: normalizeSessionCatCap(value?.maxSpawnedCatsPerSession),
+  enabledSpecies: normalizeEnabledSpecies(value?.enabledSpecies),
 });
 
 export const resolveSpawnedCatActivityMultiplier = (
@@ -139,6 +207,12 @@ const randomInRangeInclusive = (min: number, max: number): number => {
 export const randomCatSpawnIntervalMsForRate = (
   catsPerHour: CatTopiaSpawnRatePerHour,
 ): number => {
+  if (catsPerHour <= 0) {
+    return Number.MAX_SAFE_INTEGER;
+  }
+  if (catsPerHour === 60) {
+    return randomInRangeInclusive(45_000, 75_000);
+  }
   if (catsPerHour === 2) {
     return randomInRangeInclusive(25 * 60_000, 35 * 60_000);
   }
@@ -197,7 +271,7 @@ export const applyCatNamingConvention = (
   convention: string,
 ): string => {
   const normalizedBase = clampString(baseName, CAT_TOPIA_NAMING_CONVENTION_MAX_CHARS);
-  if (!normalizedBase) return "Cat";
+  if (!normalizedBase) return "Animal";
   const normalizedConvention = convention.trim().toLowerCase();
   if (normalizedConvention === "funny") return normalizedBase;
   if (normalizedConvention === "silly") {
@@ -210,8 +284,7 @@ export const applyCatNamingConvention = (
     const punchWords = ["LOL", "Cha-Cha", "Bonkers", "Kaboom", "Giggle"];
     const hash = hashText(normalizedBase);
     const one = punchWords[hash % punchWords.length] ?? "LOL";
-    const two =
-      punchWords[(hash + 2) % punchWords.length] ?? "Giggle";
+    const two = punchWords[(hash + 2) % punchWords.length] ?? "Giggle";
     return truncateWithEllipsis(
       `${one} ${normalizedBase} ${two}`,
       CAT_TOPIA_NAMING_CONVENTION_MAX_CHARS,
@@ -246,7 +319,7 @@ export const claimUniqueCatName = (
   usedNames: Set<string>,
 ): string => {
   const baseName = truncateWithEllipsis(
-    clampString(candidateName, CAT_TOPIA_NAMING_CONVENTION_MAX_CHARS) || "Cat",
+    clampString(candidateName, CAT_TOPIA_NAMING_CONVENTION_MAX_CHARS) || "Animal",
     CAT_TOPIA_NAMING_CONVENTION_MAX_CHARS,
   );
   const baseKey = baseName.toLowerCase();

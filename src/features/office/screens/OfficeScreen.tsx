@@ -11,10 +11,7 @@ import {
 import { useRouter, useSearchParams } from "next/navigation";
 import { MessageSquare, ChevronDown, Mic } from "lucide-react";
 import { RetroOffice3D } from "@/features/retro-office/RetroOffice3D";
-import type {
-  OfficeAgent,
-  OfficeCatAppearance,
-} from "@/features/retro-office/core/types";
+import type { OfficeAgent } from "@/features/retro-office/core/types";
 import { GatewayConnectScreen } from "@/features/agents/components/GatewayConnectScreen";
 import { useAgentStore, type AgentState } from "@/features/agents/state/store";
 import {
@@ -53,26 +50,31 @@ import {
 import { resolveOfficeIntentSnapshot } from "@/lib/office/deskDirectives";
 import { GARFIELD_COMPANION } from "@/lib/office/garfield";
 import {
+  ANIMAL_AGENT_ID_PREFIX,
   CAT_AGENT_ID_PREFIX,
-  CAT_NAMES_MARKDOWN_PATH,
-  buildCompanionCatAgent,
+  ZOO_NAMES_MARKDOWN_PATH,
+  buildCompanionAnimalAgent,
   buildGarfieldCompanionAgent,
   getCatColonySpawnSettings,
-  getFallbackFunnyCatNames,
-  parseCatNamesMarkdown,
-  pickRandomCatName,
-  randomCatAppearance,
+  getFallbackZooNames,
+  parseZooNamesMarkdown,
+  pickRandomEnabledZooSpecies,
+  pickRandomZooName,
+  resolveSpawnAnimalAppearance,
 } from "@/lib/office/catColony";
 import {
   CAT_TOPIA_DEFAULT_SETTINGS,
+  CAT_TOPIA_LEGACY_STORAGE_KEY,
   CAT_TOPIA_NAMING_CONVENTION_MAX_CHARS,
   CAT_TOPIA_STORAGE_KEY,
+  ZOO_SPECIES_OPTIONS,
   applyCatNamingConvention,
   claimUniqueCatName,
   normalizeCatTopiaSettings,
   randomCatSpawnIntervalMsForRate,
   resolveSpawnedCatActivityMultiplier,
   type CatTopiaSettings,
+  type ZooSpecies,
 } from "@/lib/office/catTopia";
 import { AgentChatPanel } from "@/features/agents/components/AgentChatPanel";
 import {
@@ -420,11 +422,27 @@ const getDeterministicItem = (id: string) => {
 };
 
 const mapAgentToOffice = (agent: AgentState): OfficeAgent => {
-  const isCatAgent =
+  const isLegacySyntheticCat = agent.agentId.startsWith(`${CAT_AGENT_ID_PREFIX}-`);
+  const isSyntheticAnimal = agent.agentId.startsWith(`${ANIMAL_AGENT_ID_PREFIX}-`);
+  const isAnimalAgent =
     agent.agentId === GARFIELD_COMPANION.agentId ||
-    agent.agentId.startsWith(`${CAT_AGENT_ID_PREFIX}-`);
-  const avatarKind =
-    isCatAgent ? "cat" : "human";
+    isLegacySyntheticCat ||
+    isSyntheticAnimal;
+  const inferredSpecies: ZooSpecies | undefined = (() => {
+    if (agent.agentId === GARFIELD_COMPANION.agentId) return "cat";
+    const tokens = agent.agentId.split("-");
+    const possible = tokens[2] ?? "";
+    return (ZOO_SPECIES_OPTIONS as readonly string[]).includes(possible)
+      ? (possible as ZooSpecies)
+      : isLegacySyntheticCat
+        ? "cat"
+        : undefined;
+  })();
+  const avatarKind = isAnimalAgent
+    ? inferredSpecies === "cat"
+      ? "cat"
+      : "animal"
+    : "human";
   if (agent.status === "error") {
     return {
       id: agent.agentId,
@@ -433,6 +451,7 @@ const mapAgentToOffice = (agent: AgentState): OfficeAgent => {
       color: stringToColor(agent.agentId),
       item: getDeterministicItem(agent.agentId),
       avatarKind,
+      animalSpecies: inferredSpecies,
       avatarProfile: agent.avatarProfile ?? null,
     };
   }
@@ -444,34 +463,13 @@ const mapAgentToOffice = (agent: AgentState): OfficeAgent => {
     color: stringToColor(agent.agentId),
     item: getDeterministicItem(agent.agentId),
     avatarKind,
+    animalSpecies: inferredSpecies,
     avatarProfile: agent.avatarProfile ?? null,
   };
 };
 
 const truncateValue = (value: string, maxChars: number): string =>
   value.slice(0, maxChars).trim();
-
-const resolveSpawnCatAppearance = (
-  catVariety: CatTopiaSettings["catVariety"],
-  mainCatAppearance: OfficeCatAppearance | undefined,
-): OfficeCatAppearance => {
-  if (catVariety === "low" && mainCatAppearance) {
-    return { ...mainCatAppearance };
-  }
-  const generated = randomCatAppearance();
-  if (catVariety === "high") {
-    const extra = randomCatAppearance();
-    return {
-      ...generated,
-      pattern:
-        generated.pattern === "solid" && Math.random() < 0.7
-          ? extra.pattern
-          : generated.pattern,
-      eyeColor: Math.random() < 0.5 ? extra.eyeColor : generated.eyeColor,
-    };
-  }
-  return generated;
-};
 
 type ChatHistoryResult = {
   messages?: Array<Record<string, unknown>>;
@@ -723,6 +721,15 @@ type OfficeScreenProps = {
   showOpenClawConsole?: boolean;
 };
 
+type ZooRipPortrait = {
+  id: string;
+  name: string;
+  species: ZooSpecies;
+  color: string;
+  accentColor: string;
+  createdAt: number;
+};
+
 export function OfficeScreen({
   showOpenClawConsole = true,
 }: OfficeScreenProps) {
@@ -754,15 +761,14 @@ export function OfficeScreen({
   const [clockTick, setClockTick] = useState(0);
   const [debugRows, setDebugRows] = useState<OfficeDebugRow[]>([]);
   const [feedEvents, setFeedEvents] = useState<OfficeFeedEvent[]>([]);
-  const [catNamePool, setCatNamePool] = useState<string[]>(() =>
-    getFallbackFunnyCatNames(),
-  );
+  const [zooNamePool, setZooNamePool] = useState(() => getFallbackZooNames());
   const [catTopiaSettings, setCatTopiaSettings] = useState<CatTopiaSettings>(
     CAT_TOPIA_DEFAULT_SETTINGS,
   );
-  const [syntheticCompanionCats, setSyntheticCompanionCats] = useState<
+  const [syntheticCompanionAnimals, setSyntheticCompanionAnimals] = useState<
     OfficeAgent[]
   >(() => [buildGarfieldCompanionAgent()]);
+  const [zooRipPortraits, setZooRipPortraits] = useState<ZooRipPortrait[]>([]);
   const officeAgentCacheRef = useRef<
     Map<
       string,
@@ -1000,12 +1006,13 @@ export function OfficeScreen({
     };
   }, []);
 
-  const runtimeHasCompanionCats = useMemo(
+  const runtimeHasCompanionAnimals = useMemo(
     () =>
       state.agents.some(
         (agent) =>
           agent.agentId === GARFIELD_COMPANION.agentId ||
-          agent.agentId.startsWith(`${CAT_AGENT_ID_PREFIX}-`),
+          agent.agentId.startsWith(`${CAT_AGENT_ID_PREFIX}-`) ||
+          agent.agentId.startsWith(`${ANIMAL_AGENT_ID_PREFIX}-`),
       ),
     [state.agents],
   );
@@ -1014,16 +1021,13 @@ export function OfficeScreen({
     let cancelled = false;
     void (async () => {
       try {
-        const response = await fetch(CAT_NAMES_MARKDOWN_PATH, {
+        const response = await fetch(ZOO_NAMES_MARKDOWN_PATH, {
           cache: "no-store",
         });
         if (!response.ok) return;
         const markdown = await response.text();
         if (cancelled) return;
-        const parsed = parseCatNamesMarkdown(markdown);
-        if (parsed.length > 0) {
-          setCatNamePool(parsed);
-        }
+        setZooNamePool(parseZooNamesMarkdown(markdown));
       } catch {
         // Keep fallback names when markdown is unavailable.
       }
@@ -1035,7 +1039,9 @@ export function OfficeScreen({
 
   useEffect(() => {
     try {
-      const stored = window.localStorage.getItem(CAT_TOPIA_STORAGE_KEY);
+      const stored =
+        window.localStorage.getItem(CAT_TOPIA_STORAGE_KEY) ??
+        window.localStorage.getItem(CAT_TOPIA_LEGACY_STORAGE_KEY);
       if (!stored) return;
       const parsed = JSON.parse(stored) as Partial<CatTopiaSettings>;
       setCatTopiaSettings(normalizeCatTopiaSettings(parsed));
@@ -1059,7 +1065,7 @@ export function OfficeScreen({
     const activityMultiplier = resolveSpawnedCatActivityMultiplier(
       catTopiaSettings.catActivityLevel,
     );
-    setSyntheticCompanionCats((previous) =>
+    setSyntheticCompanionAnimals((previous) =>
       previous.map((cat) => {
         if (cat.id === GARFIELD_COMPANION.agentId) {
           const nextMainName = truncateValue(
@@ -1082,16 +1088,24 @@ export function OfficeScreen({
   }, [catTopiaSettings.catActivityLevel, catTopiaSettings.mainCatName]);
 
   useEffect(() => {
-    if (runtimeHasCompanionCats) return;
+    if (runtimeHasCompanionAnimals) return;
+    if (catTopiaSettings.catSpawnRatePerHour <= 0) {
+      syntheticCatNextSpawnAtRef.current = Number.MAX_SAFE_INTEGER;
+      return;
+    }
     syntheticCatNextSpawnAtRef.current =
       Date.now() +
       randomCatSpawnIntervalMsForRate(catTopiaSettings.catSpawnRatePerHour);
-  }, [catTopiaSettings.catSpawnRatePerHour, runtimeHasCompanionCats]);
+  }, [catTopiaSettings.catSpawnRatePerHour, runtimeHasCompanionAnimals]);
 
   useEffect(() => {
-    if (runtimeHasCompanionCats) return;
+    if (runtimeHasCompanionAnimals) return;
     const colonySettings = getCatColonySpawnSettings();
     const tickSpawn = () => {
+      if (catTopiaSettings.catSpawnRatePerHour <= 0) {
+        syntheticCatNextSpawnAtRef.current = Number.MAX_SAFE_INTEGER;
+        return;
+      }
       const now = Date.now();
       const todayKey = new Date(now).toISOString().slice(0, 10);
       if (syntheticCatSpawnDayRef.current !== todayKey) {
@@ -1115,7 +1129,10 @@ export function OfficeScreen({
         return;
       }
 
-      const baseName = pickRandomCatName(catNamePool, new Set<string>());
+      const species = pickRandomEnabledZooSpecies(
+        catTopiaSettings.enabledSpecies,
+      );
+      const baseName = pickRandomZooName(species, zooNamePool, new Set<string>());
       const styledName = applyCatNamingConvention(
         baseName,
         truncateValue(
@@ -1127,23 +1144,25 @@ export function OfficeScreen({
         styledName,
         syntheticCatUsedNamesRef.current,
       );
-      const catId = `${CAT_AGENT_ID_PREFIX}-${randomUUID().slice(0, 8)}`;
+      const catId = `${ANIMAL_AGENT_ID_PREFIX}-${species}-${randomUUID().slice(0, 8)}`;
       const mainCatAppearance =
-        syntheticCompanionCats.find(
+        syntheticCompanionAnimals.find(
           (cat) => cat.id === GARFIELD_COMPANION.agentId,
-        )?.catAppearance ?? undefined;
-      const nextCat = buildCompanionCatAgent({
+        )?.animalAppearance ?? undefined;
+      const nextCat = buildCompanionAnimalAgent({
         id: catId,
         name: catName,
-        appearance: resolveSpawnCatAppearance(
+        species,
+        appearance: resolveSpawnAnimalAppearance(
           catTopiaSettings.catVariety,
+          species,
           mainCatAppearance,
         ),
         activityMultiplier: resolveSpawnedCatActivityMultiplier(
           catTopiaSettings.catActivityLevel,
         ),
       });
-      setSyntheticCompanionCats((previous) => [...previous, nextCat]);
+      setSyntheticCompanionAnimals((previous) => [...previous, nextCat]);
       syntheticCatSpawnedCountRef.current += 1;
       syntheticCatSpawnedTodayRef.current += 1;
       syntheticCatNextSpawnAtRef.current =
@@ -1157,14 +1176,15 @@ export function OfficeScreen({
       window.clearInterval(timerId);
     };
   }, [
-    catNamePool,
+    zooNamePool,
     catTopiaSettings.catActivityLevel,
     catTopiaSettings.catNamingConvention,
     catTopiaSettings.catSpawnRatePerHour,
     catTopiaSettings.catVariety,
     catTopiaSettings.maxSpawnedCatsPerSession,
-    runtimeHasCompanionCats,
-    syntheticCompanionCats,
+    catTopiaSettings.enabledSpecies,
+    runtimeHasCompanionAnimals,
+    syntheticCompanionAnimals,
   ]);
 
   useEffect(() => {
@@ -2922,17 +2942,17 @@ export function OfficeScreen({
       });
       return officeAgent;
     });
-    const hasRuntimeCatCompanion = nextOfficeAgents.some(
-      (agent) => agent.avatarKind === "cat",
+    const hasRuntimeAnimalCompanion = nextOfficeAgents.some(
+      (agent) => agent.avatarKind === "cat" || agent.avatarKind === "animal",
     );
-    if (!hasRuntimeCatCompanion) {
+    if (!hasRuntimeAnimalCompanion) {
       const hasActiveCatHold = Object.values(catHoldByAgentId).some(Boolean);
       const seenSyntheticIds = new Set(nextOfficeAgents.map((agent) => agent.id));
-      for (const syntheticCat of syntheticCompanionCats) {
-        if (seenSyntheticIds.has(syntheticCat.id)) continue;
+      for (const syntheticAnimal of syntheticCompanionAnimals) {
+        if (seenSyntheticIds.has(syntheticAnimal.id)) continue;
         nextOfficeAgents.push({
-          ...syntheticCat,
-          status: hasActiveCatHold ? "working" : syntheticCat.status,
+          ...syntheticAnimal,
+          status: hasActiveCatHold ? "working" : syntheticAnimal.status,
         });
       }
     }
@@ -2947,7 +2967,7 @@ export function OfficeScreen({
     qaHoldByAgentId,
     smsBoothHoldByAgentId,
     state.agents,
-    syntheticCompanionCats,
+    syntheticCompanionAnimals,
     workingUntilByAgentId,
   ]);
   const openClawLiveStateText = useMemo(() => {
@@ -3108,18 +3128,38 @@ export function OfficeScreen({
   );
   const handleRemoveSyntheticCat = useCallback((agentId: string) => {
     if (
-      !agentId.startsWith(`${CAT_AGENT_ID_PREFIX}-`) ||
+      (!agentId.startsWith(`${CAT_AGENT_ID_PREFIX}-`) &&
+        !agentId.startsWith(`${ANIMAL_AGENT_ID_PREFIX}-`)) ||
       agentId === GARFIELD_COMPANION.agentId
     ) {
       return;
     }
-    setSyntheticCompanionCats((previous) => {
+    setSyntheticCompanionAnimals((previous) => {
       const index = previous.findIndex((cat) => cat.id === agentId);
       if (index < 0) return previous;
       const removed = previous[index];
       const next = previous.filter((cat) => cat.id !== agentId);
       if (removed?.name) {
         syntheticCatUsedNamesRef.current.delete(removed.name.toLowerCase());
+      }
+      if (removed) {
+        setZooRipPortraits((current) => {
+          const portrait: ZooRipPortrait = {
+            id: `rip-${removed.id}-${Date.now()}`,
+            name: removed.name,
+            species: removed.animalSpecies ?? "cat",
+            color:
+              removed.animalAppearance?.baseCoatColor ??
+              removed.catAppearance?.baseCoatColor ??
+              removed.color,
+            accentColor:
+              removed.animalAppearance?.accentCoatColor ??
+              removed.catAppearance?.accentCoatColor ??
+              "#f5f5f4",
+            createdAt: Date.now(),
+          };
+          return [...current, portrait].slice(-24);
+        });
       }
       syntheticCatSpawnedCountRef.current = Math.max(
         0,
@@ -3207,6 +3247,7 @@ export function OfficeScreen({
         agents={officeAgents}
         animationState={officeAnimationState}
         onRemoveSyntheticCat={handleRemoveSyntheticCat}
+        zooRipPortraits={zooRipPortraits}
         catTopiaSettings={catTopiaSettings}
         onCatTopiaSettingsChange={handleCatTopiaSettingsChange}
         catHoldByAgentId={catHoldByAgentId}

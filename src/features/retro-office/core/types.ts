@@ -1,4 +1,5 @@
 import type { AgentAvatarProfile } from "@/lib/avatars/profile";
+import type { ZooSpecies } from "@/lib/office/catTopia";
 
 export type OfficeCatPattern = "solid" | "patchy" | "spotted" | "tabby";
 
@@ -12,14 +13,18 @@ export type OfficeCatAppearance = {
   furLength: OfficeCatFurLength;
 };
 
+export type OfficeAnimalAppearance = OfficeCatAppearance;
+
 export type OfficeAgent = {
   id: string;
   name: string;
   status: "working" | "idle" | "error";
   color: string;
   item: string;
-  avatarKind?: "human" | "cat";
+  avatarKind?: "human" | "cat" | "animal";
   activityMultiplier?: number;
+  animalSpecies?: ZooSpecies;
+  animalAppearance?: OfficeAnimalAppearance;
   catAppearance?: OfficeCatAppearance;
   avatarProfile?: AgentAvatarProfile | null;
 };

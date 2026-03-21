@@ -150,12 +150,14 @@ function createGatewayProxy(options) {
         return;
       }
 
-      const connectFrame = browserHasExplicitAuth
-        ? frame
-        : {
+      // When Studio has an upstream token, enforce it regardless of browser-provided
+      // credentials. This prevents stale browser tokens from causing reconnect loops.
+      const connectFrame = upstreamToken
+        ? {
             ...frame,
             params: injectAuthToken(frame.params, upstreamToken),
-          };
+          }
+        : frame;
       upstreamWs.send(JSON.stringify(connectFrame));
     };
 

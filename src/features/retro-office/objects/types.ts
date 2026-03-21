@@ -32,6 +32,8 @@ export type AgentModelProps = {
   status: OfficeAgent["status"];
   color: string;
   avatarKind?: OfficeAgent["avatarKind"];
+  animalSpecies?: OfficeAgent["animalSpecies"];
+  animalAppearance?: OfficeAgent["animalAppearance"];
   catAppearance?: OfficeAgent["catAppearance"];
   appearance?: AgentAvatarProfile | null;
   agentsRef: RefObject<RenderAgent[]>;

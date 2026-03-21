@@ -9,8 +9,8 @@ export const GARFIELD_COMPANION = {
     y: 560,
     facing: -Math.PI / 2,
   },
-  catHoldMinDurationMs: 5_000,
-  catHoldMaxDurationMs: 30_000,
+  catHoldMinDurationMs: 2_000,
+  catHoldMaxDurationMs: 60_000,
   patrolMinIntervalMs: 3 * 60 * 1000,
   patrolMaxIntervalMs: 11 * 60 * 1000,
 };
@@ -77,9 +77,20 @@ export const randomGarfieldIntervalMs = (): number => {
 };
 
 export const randomGarfieldPetHoldMs = (): number => {
-  const min = GARFIELD_COMPANION.catHoldMinDurationMs;
-  const max = GARFIELD_COMPANION.catHoldMaxDurationMs;
-  return randomInRangeInclusive(min, max);
+  const roll = Math.random();
+  if (roll < 0.74) {
+    return randomInRangeInclusive(2_000, 5_000);
+  }
+  if (roll < 0.92) {
+    return randomInRangeInclusive(6_000, 10_000);
+  }
+  if (roll < 0.985) {
+    return randomInRangeInclusive(11_000, 30_000);
+  }
+  return randomInRangeInclusive(
+    Math.max(31_000, GARFIELD_COMPANION.catHoldMinDurationMs),
+    GARFIELD_COMPANION.catHoldMaxDurationMs,
+  );
 };
 
 export const randomGarfieldMeowBurstCount = (): number =>

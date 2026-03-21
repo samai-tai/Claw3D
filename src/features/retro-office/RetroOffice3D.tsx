@@ -177,6 +177,8 @@ import {
 } from "@/features/retro-office/objects/primitives";
 import {
   FloorAndWalls as SceneFloorAndWalls,
+  MemorialWallPictures as SceneMemorialWallPictures,
+  type MemorialWallPortrait,
   WallPictures as SceneWallPictures,
 } from "@/features/retro-office/scene/environment";
 import {
@@ -198,6 +200,7 @@ import {
   WeatherOverlay as WeatherAmbientOverlay,
 } from "@/features/retro-office/systems/visualSystems";
 import type { OfficeCleaningCue } from "@/lib/office/janitorReset";
+import { getZooSpeciesMeta } from "@/lib/office/catColony";
 import {
   GARFIELD_COMPANION,
   GARFIELD_MEOW_LINES,
@@ -211,14 +214,18 @@ import {
 } from "@/lib/office/garfield";
 import {
   CAT_TOPIA_DEFAULT_SETTINGS,
+  CAT_TOPIA_MAX_SPAWN_RATE_PER_HOUR,
   CAT_TOPIA_MAX_SESSION_CAT_CAP,
+  CAT_TOPIA_MIN_SPAWN_RATE_PER_HOUR,
   CAT_TOPIA_MAIN_NAME_MAX_CHARS,
   CAT_TOPIA_MIN_SESSION_CAT_CAP,
   CAT_TOPIA_NAMING_CONVENTION_MAX_CHARS,
   CAT_TOPIA_NAMING_PRESETS,
+  ZOO_SPECIES_OPTIONS,
   normalizeCatTopiaSettings,
   resolveCatCuddleProfile,
   type CatTopiaSettings,
+  type ZooSpecies,
 } from "@/lib/office/catTopia";
 
 type OfficeDeskMonitorMap = Record<string, OfficeDeskMonitor>;
@@ -245,6 +252,60 @@ const SMS_CONTACT_SEED_NAMES = [
   "Gabriel",
   "Zoe",
 ] as const;
+
+const SPEECH_BUBBLE_TEXT_MAX_CHARS = 140;
+const STATUS_FEED_TEXT_MAX_CHARS = 120;
+
+const INTERNAL_SUBAGENT_EVENT_RE =
+  /\[internal task completion event\]|\bsource:\s*subagent\b/i;
+
+const extractRuntimeContextField = (value: string, field: string): string => {
+  const escapedField = field.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = value.match(new RegExp(`(?:^|\\n)${escapedField}:\\s*(.+)$`, "im"));
+  return match?.[1]?.trim() ?? "";
+};
+
+const clampWithSentenceBoundary = (value: string, maxChars: number): string => {
+  if (value.length <= maxChars) return value;
+  const hardLimit = value.slice(0, maxChars - 1).trimEnd();
+  const sentenceCut = Math.max(
+    hardLimit.lastIndexOf(". "),
+    hardLimit.lastIndexOf("! "),
+    hardLimit.lastIndexOf("? "),
+  );
+  if (sentenceCut >= Math.floor(maxChars * 0.45)) {
+    return `${hardLimit.slice(0, sentenceCut + 1).trimEnd()}…`;
+  }
+  const clauseCut = hardLimit.lastIndexOf("; ");
+  if (clauseCut >= Math.floor(maxChars * 0.5)) {
+    return `${hardLimit.slice(0, clauseCut + 1).trimEnd()}…`;
+  }
+  return `${hardLimit}…`;
+};
+
+const summarizeOrchestrationText = (value: string): string | null => {
+  if (!INTERNAL_SUBAGENT_EVENT_RE.test(value)) return null;
+  const status = extractRuntimeContextField(value, "status");
+  const cleanTask =
+    extractRuntimeContextField(value, "Clean Task") ||
+    extractRuntimeContextField(value, "task");
+  const sessionKey = extractRuntimeContextField(value, "session_key");
+  const sourceAgentMatch = sessionKey.match(/^agent:([^:]+):/i);
+  const sourceAgent = sourceAgentMatch?.[1]?.trim() ?? "";
+  const statusLabel = status || "update received";
+  const prefix = sourceAgent ? `Sub-agent ${sourceAgent}` : "Sub-agent";
+  const summary = cleanTask
+    ? `${prefix} ${statusLabel}. ${cleanTask}`
+    : `${prefix} ${statusLabel}.`;
+  return summary.replace(/\s+/g, " ").trim();
+};
+
+const clampOverlayText = (value: string, maxChars: number): string => {
+  const orchestratedSummary = summarizeOrchestrationText(value);
+  const compact = (orchestratedSummary ?? value).replace(/\s+/g, " ").trim();
+  if (!compact) return "";
+  return clampWithSentenceBoundary(compact, maxChars);
+};
 
 const normalizeSmsContactName = (value: string): string =>
   value.replace(/\s+/g, " ").trim() || "Joseph";
@@ -280,7 +341,14 @@ const CAT_TO_HUMAN_MIN_DISTANCE = AGENT_RADIUS * 1.7;
 const CAT_COLLISION_NUDGE_DISTANCE = AGENT_RADIUS * 0.9;
 const CAT_STALL_DISTANCE_THRESHOLD = 2.5;
 const CAT_STALL_TIMEOUT_MS = 10_000;
+const ANIMAL_PROXIMITY_LIMIT_MS = 9_000;
+const ANIMAL_PROXIMITY_STILL_AFTER_MS = 10_000;
+const ANIMAL_PROXIMITY_FORCE_SEPARATE_AFTER_MS = 14_000;
+const ANIMAL_PAIR_PROXIMITY_COOLDOWN_MS = 16_000;
+const ANIMAL_SEPARATION_COOLDOWN_MS = 20_000;
+const ANIMAL_FORCE_APART_DISTANCE = AGENT_RADIUS * 6;
 const SYNTHETIC_CAT_ID_PREFIX = "garfield-cat-";
+const SYNTHETIC_ANIMAL_ID_PREFIX = "zootopia-animal-";
 const GARFIELD_HOME_TARGET = {
   x: GARFIELD_COMPANION.home.x,
   y: GARFIELD_COMPANION.home.y,
@@ -351,12 +419,13 @@ const pickRandomLine = (lines: readonly string[], fallback: string): string => {
 const hashAgentId = (agentId: string): number =>
   [...agentId].reduce((total, character) => total + character.charCodeAt(0), 0);
 
-const isCatActor = (agent: unknown): boolean =>
+const isAnimalActor = (agent: unknown): boolean =>
   Boolean(
     agent &&
       typeof agent === "object" &&
       "avatarKind" in agent &&
-      (agent as { avatarKind?: string }).avatarKind === "cat",
+      ((agent as { avatarKind?: string }).avatarKind === "cat" ||
+        (agent as { avatarKind?: string }).avatarKind === "animal"),
   );
 
 const clampCanvasPoint = (x: number, y: number) => ({
@@ -895,7 +964,8 @@ function useAgentTick(
       const explicitQaHold = Boolean(qaHoldByAgentId[agent.id]);
       const explicitGithubHold = Boolean(githubReviewByAgentId[agent.id]);
       const isCatCompanion =
-        "avatarKind" in agent && agent.avatarKind === "cat";
+        "avatarKind" in agent &&
+        (agent.avatarKind === "cat" || agent.avatarKind === "animal");
       const hasHighPriorityHold =
         explicitGymHold ||
         explicitSmsBoothHold ||
@@ -974,7 +1044,8 @@ function useAgentTick(
         currentMap.get(GARFIELD_COMPANION.agentId) ?? null;
       const availableCatAnchors = [...currentMap.values(), ...next].filter(
         (candidate) =>
-          "avatarKind" in candidate && candidate.avatarKind === "cat",
+          "avatarKind" in candidate &&
+          (candidate.avatarKind === "cat" || candidate.avatarKind === "animal"),
       );
       const loungeOriginX = existing?.x ?? GARFIELD_HOME_ROUTE.targetX;
       const loungeOriginY = existing?.y ?? GARFIELD_HOME_ROUTE.targetY;
@@ -2442,7 +2513,8 @@ function useAgentTick(
     for (let i = 0; i < moved.length; i++) {
       const mi = moved[i];
       if ("role" in mi && mi.role === "janitor") continue;
-      const miIsCat = isCatActor(mi);
+      const miIsCat = isAnimalActor(mi);
+      if (Boolean(catMovementPausedByAgentId[mi.id])) continue;
       if (
         (moved[i].state === "sitting" ||
           moved[i].state === "working_out") &&
@@ -2467,7 +2539,8 @@ function useAgentTick(
             if (i === j) continue;
             const mj = moved[j];
             if ("role" in mj && mj.role === "janitor") continue;
-            const mjIsCat = isCatActor(mj);
+            if (Boolean(catMovementPausedByAgentId[mj.id])) continue;
+            const mjIsCat = isAnimalActor(mj);
             let ddx = moved[i].x - moved[j].x;
             let ddy = moved[i].y - moved[j].y;
             const d = Math.hypot(ddx, ddy);
@@ -2578,6 +2651,7 @@ const estimatePhoneSpeechDurationMs = (text: string | null | undefined): number 
 
 type CatTopiaHelpField =
   | "mainCatName"
+  | "enabledSpecies"
   | "catVariety"
   | "catActivityLevel"
   | "catSpawnRatePerHour"
@@ -2595,7 +2669,7 @@ const CAT_TOPIA_HELP_COPY: Record<
   }
 > = {
   mainCatName: {
-    title: "Main Cat Name",
+    title: "Main Animal Name",
     summary: "This is Garfield's display name in the office.",
     meanings: [
       "Changing this renames your main cat in the UI.",
@@ -2604,8 +2678,18 @@ const CAT_TOPIA_HELP_COPY: Record<
     ],
     note: "Tip: short names are easier to spot while zoomed out.",
   },
+  enabledSpecies: {
+    title: "Enabled Animal Species",
+    summary: "Choose which species are allowed to spawn in Zoo-Topia.",
+    meanings: [
+      "Checked species can spawn over time.",
+      "Unchecked species will not spawn in new cycles.",
+      "Cats are enabled by default to preserve existing behavior.",
+    ],
+    note: "At least one species should stay enabled so the zoo can keep spawning.",
+  },
   catVariety: {
-    title: "Cat Variety",
+    title: "Animal Variety",
     summary: "Controls how visually different newly spawned cats look.",
     meanings: [
       "Low: new cats look very similar to Garfield.",
@@ -2615,7 +2699,7 @@ const CAT_TOPIA_HELP_COPY: Record<
     note: "This applies to newly spawned cats going forward.",
   },
   catActivityLevel: {
-    title: "Cat Activity Levels",
+    title: "Animal Activity Levels",
     summary: "Controls movement speed for spawned cats (not Garfield).",
     meanings: [
       "Low: spawned cats move at 75% speed.",
@@ -2625,27 +2709,27 @@ const CAT_TOPIA_HELP_COPY: Record<
     note: "This updates existing spawned cats too.",
   },
   catSpawnRatePerHour: {
-    title: "New Cats Spawn Per Hour",
-    summary: "Controls how often new cats are created over time.",
+    title: "New Animals Spawn Per Hour",
+    summary: "Controls how often new animals are created over time.",
     meanings: [
-      "2 per hour: relaxed pace, fewer new cats.",
-      "4 per hour: balanced pace.",
-      "6 per hour: fastest growth in this mode.",
+      "Range is 0 to 60 spawns per hour.",
+      "0 pauses new spawning.",
+      "Higher values increase office activity quickly.",
     ],
     note: "Changing this takes effect immediately for the next spawn timer.",
   },
   maxSpawnedCatsPerSession: {
-    title: "Total New Cats Per Session",
-    summary: "Sets the hard cap for how many new cats can spawn this session.",
+    title: "Total New Animals Per Session",
+    summary: "Sets the hard cap for how many new animals can spawn this session.",
     meanings: [
-      "Range is 1 to 50.",
+      "Range is 1 to 1000.",
       "Lower value: colony stops growing sooner.",
       "Higher value: colony can keep expanding longer.",
     ],
     note: "This updates instantly. If current count is already above cap, no new cats will spawn until count drops below the limit.",
   },
   catCuddleLevel: {
-    title: "Cat Cuddle Level",
+    title: "Animal Cuddle Level",
     summary: "Controls how closely cats and agents gather around each other.",
     meanings: [
       "CuddleCity: longer, closer hangouts.",
@@ -2656,7 +2740,7 @@ const CAT_TOPIA_HELP_COPY: Record<
     note: "Useful when the office feels too crowded or too empty.",
   },
   catNamingConvention: {
-    title: "Cat Naming Convention",
+    title: "Animal Naming Convention",
     summary: "Sets the style for names of newly spawned cats.",
     meanings: [
       "Examples: funny, silly, hilarious, wild, peace and love, punk rock.",
@@ -2671,6 +2755,7 @@ export function RetroOffice3D({
   agents,
   animationState = null,
   onRemoveSyntheticCat,
+  zooRipPortraits = [],
   catTopiaSettings = CAT_TOPIA_DEFAULT_SETTINGS,
   onCatTopiaSettingsChange,
   deskAssignmentByDeskUid = {},
@@ -2733,6 +2818,7 @@ export function RetroOffice3D({
     | "qaHoldByAgentId"
   > | null;
   onRemoveSyntheticCat?: (agentId: string) => void;
+  zooRipPortraits?: MemorialWallPortrait[];
   catTopiaSettings?: CatTopiaSettings;
   onCatTopiaSettingsChange?: (patch: Partial<CatTopiaSettings>) => void;
   deskAssignmentByDeskUid?: Record<string, string>;
@@ -2802,6 +2888,10 @@ export function RetroOffice3D({
   );
   const catLoungeInteractionDistance =
     GARFIELD_INTERACTION_DISTANCE * catCuddleProfile.interactionDistanceScale;
+  const catToCatMinDistance =
+    CAT_TO_CAT_MIN_DISTANCE * catCuddleProfile.catSpacingScale;
+  const catToHumanMinDistance =
+    CAT_TO_HUMAN_MIN_DISTANCE * catCuddleProfile.humanSpacingScale;
   const resolvedCleaningCues = animationState?.cleaningCues ?? cleaningCues;
   const resolvedCatHoldByAgentId =
     animationState?.catHoldByAgentId ?? catHoldByAgentId;
@@ -2880,11 +2970,16 @@ export function RetroOffice3D({
   const catStallTrackerByAgentIdRef = useRef<
     Record<string, { x: number; y: number; sinceMs: number }>
   >({});
+  const animalProximitySinceByPairRef = useRef<Record<string, number>>({});
+  const animalPairCooldownUntilByPairRef = useRef<Record<string, number>>({});
+  const animalSeparationCooldownByAgentIdRef = useRef<Record<string, number>>({});
   const localSpeechTimersRef = useRef<Record<string, number>>({});
   const catCompanionIds = useMemo(
     () =>
       agents
-        .filter((agent) => agent.avatarKind === "cat")
+        .filter(
+          (agent) => agent.avatarKind === "cat" || agent.avatarKind === "animal",
+        )
         .map((agent) => agent.id),
     [agents],
   );
@@ -2997,7 +3092,9 @@ export function RetroOffice3D({
       const text = event.text.trim();
       if (event.kind !== "reply" || !text || texts[event.id]) continue;
       const { cleanText, imageUrl } = extractSpeechImage(text, event.id);
-      texts[event.id] = cleanText;
+      const speechText = clampOverlayText(cleanText, SPEECH_BUBBLE_TEXT_MAX_CHARS);
+      if (!speechText) continue;
+      texts[event.id] = speechText;
       if (imageUrl) images[event.id] = imageUrl;
     }
     return { speechTextByAgentId: texts, speechImageUrlByAgentId: images };
@@ -3269,11 +3366,14 @@ export function RetroOffice3D({
     [agents, renderAgentUiById],
   );
   const catAgents = useMemo(
-    () => agents.filter((agent) => agent.avatarKind === "cat"),
+    () =>
+      agents.filter(
+        (agent) => agent.avatarKind === "cat" || agent.avatarKind === "animal",
+      ),
     [agents],
   );
   const nonCatAgents = useMemo(
-    () => agents.filter((agent) => agent.avatarKind !== "cat"),
+    () => agents.filter((agent) => agent.avatarKind === "human"),
     [agents],
   );
   const selectedCatChipAgent = useMemo(
@@ -3331,7 +3431,8 @@ export function RetroOffice3D({
       const agent = renderAgentLookupRef.current.get(agentId);
       if (!agent) return;
       const isCatCompanion =
-        "avatarKind" in agent && agent.avatarKind === "cat";
+        "avatarKind" in agent &&
+        (agent.avatarKind === "cat" || agent.avatarKind === "animal");
       if (isCatCompanion) {
         queueLocalSpeech(
           agentId,
@@ -5326,9 +5427,12 @@ export function RetroOffice3D({
     const latest = feedEvents[0];
     if (!latest) return;
     if (latest.kind !== "reply") return;
+    const { cleanText } = extractSpeechImage(latest.text.trim(), latest.id);
+    const speechText = clampOverlayText(cleanText, SPEECH_BUBBLE_TEXT_MAX_CHARS);
+    if (!speechText) return;
     const speechBubbleDurationMs = Math.min(
       12_000,
-      Math.max(5_500, 2_500 + latest.text.trim().length * 42),
+      Math.max(5_500, 2_500 + speechText.length * 42),
     );
     const addTimer = window.setTimeout(() => {
       setSpeechAgentIds((prev) => new Set([...prev, latest.id]));
@@ -5357,6 +5461,9 @@ export function RetroOffice3D({
       if (catActors.length === 0) {
         catArrivalAnnouncedRef.current = {};
         catStallTrackerByAgentIdRef.current = {};
+        animalProximitySinceByPairRef.current = {};
+        animalPairCooldownUntilByPairRef.current = {};
+        animalSeparationCooldownByAgentIdRef.current = {};
         setCatMovementPausedByAgentId((previous) =>
           Object.keys(previous).length > 0 ? {} : previous,
         );
@@ -5366,6 +5473,7 @@ export function RetroOffice3D({
         return;
       }
 
+      const activeCatIdSet = new Set(catActors.map((cat) => cat.id));
       const activeCatHoldAgentIds = Object.entries(resolvedCatHoldByAgentId)
         .filter(
           ([agentId, held]) =>
@@ -5376,7 +5484,7 @@ export function RetroOffice3D({
         .map(([agentId]) => agentId);
 
       const visitorToCatId: Record<string, string> = {};
-      const pausedByCatId: Record<string, boolean> = {};
+      const pausedByAgentId: Record<string, boolean> = {};
       for (const visitorId of activeCatHoldAgentIds) {
         const visitor = lookup.get(visitorId);
         if (!visitor) continue;
@@ -5396,20 +5504,8 @@ export function RetroOffice3D({
           }
         }
         visitorToCatId[visitorId] = nearestCat.id;
-        pausedByCatId[nearestCat.id] = true;
+        pausedByAgentId[nearestCat.id] = true;
       }
-
-      setCatMovementPausedByAgentId((previous) => {
-        const previousKeys = Object.keys(previous);
-        const nextKeys = Object.keys(pausedByCatId);
-        if (
-          previousKeys.length === nextKeys.length &&
-          previousKeys.every((key) => previous[key] === pausedByCatId[key])
-        ) {
-          return previous;
-        }
-        return pausedByCatId;
-      });
 
       const activePairKeys = new Set(
         Object.entries(visitorToCatId).map(
@@ -5430,6 +5526,10 @@ export function RetroOffice3D({
         const hasArrived =
           distance <= catLoungeInteractionDistance + 6 &&
           visitor.interactionTarget === "cat_lounge";
+        if (hasArrived) {
+          pausedByAgentId[visitorId] = true;
+          pausedByAgentId[catId] = true;
+        }
         const pairKey = `${visitorId}::${catId}`;
         if (!hasArrived || catArrivalAnnouncedRef.current[pairKey]) continue;
         catArrivalAnnouncedRef.current[pairKey] = true;
@@ -5470,7 +5570,8 @@ export function RetroOffice3D({
       };
       let targetMapChanged = false;
       const nextTargetByCatId = { ...catCompanionTargetByAgentId };
-      const activeCatIdSet = new Set(catActors.map((cat) => cat.id));
+      const proximityPausedCatByAgentId: Record<string, boolean> = {};
+      const observedProximityPairKeys = new Set<string>();
       for (const knownCatId of Object.keys(nextTargetByCatId)) {
         if (!activeCatIdSet.has(knownCatId)) {
           delete nextTargetByCatId[knownCatId];
@@ -5492,7 +5593,7 @@ export function RetroOffice3D({
         const scheduleDelay = (baseMs: number): number =>
           Math.max(3_000, Math.round(baseMs / activityMultiplier));
 
-        const isBeingPet = Boolean(pausedByCatId[catId]);
+        const isBeingPet = Boolean(pausedByAgentId[catId]);
         const previousStall = catStallTrackerByAgentIdRef.current[catId];
         if (!previousStall) {
           catStallTrackerByAgentIdRef.current[catId] = {
@@ -5557,12 +5658,116 @@ export function RetroOffice3D({
           continue;
         }
 
+        const separationCooldownUntil =
+          animalSeparationCooldownByAgentIdRef.current[catId] ?? 0;
+        const nearestNeighbor = [...lookup.values()].reduce(
+          (best, candidate) => {
+            if (candidate.id === catId) return best;
+            if ("role" in candidate && candidate.role === "janitor") return best;
+            const distance = Math.hypot(candidate.x - cat.x, candidate.y - cat.y);
+            if (!best || distance < best.distance) {
+              return { actor: candidate, distance };
+            }
+            return best;
+          },
+          null as { actor: RenderAgent; distance: number } | null,
+        );
+        if (nearestNeighbor) {
+          const neighborIsAnimal = isAnimalActor(nearestNeighbor.actor);
+          const neighborId = nearestNeighbor.actor.id;
+          const proximityDistanceLimit = neighborIsAnimal
+            ? catToCatMinDistance * 1.15
+            : catToHumanMinDistance * 1.1;
+          if (nearestNeighbor.distance <= proximityDistanceLimit) {
+            const pairKey = [catId, neighborId].sort().join("::");
+            observedProximityPairKeys.add(pairKey);
+            const proximitySince =
+              animalProximitySinceByPairRef.current[pairKey] ?? now;
+            animalProximitySinceByPairRef.current[pairKey] = proximitySince;
+            const proximityDurationMs = now - proximitySince;
+            const pairCooldownUntil =
+              animalPairCooldownUntilByPairRef.current[pairKey] ?? 0;
+            const shouldForceSeparate =
+              pairCooldownUntil > now ||
+              proximityDurationMs >= ANIMAL_PROXIMITY_FORCE_SEPARATE_AFTER_MS;
+            if (
+              shouldForceSeparate &&
+              separationCooldownUntil <= now
+            ) {
+              let offsetX = cat.x - nearestNeighbor.actor.x;
+              let offsetY = cat.y - nearestNeighbor.actor.y;
+              if (Math.hypot(offsetX, offsetY) < 0.001) {
+                offsetX = Math.random() - 0.5;
+                offsetY = Math.random() - 0.5;
+              }
+              const offsetNorm = Math.hypot(offsetX, offsetY) || 1;
+              const splitTarget = clampCanvasPoint(
+                cat.x + (offsetX / offsetNorm) * ANIMAL_FORCE_APART_DISTANCE,
+                cat.y + (offsetY / offsetNorm) * ANIMAL_FORCE_APART_DISTANCE,
+              );
+              const splitRouteTarget = buildFloorCatRouteTarget(
+                `fallback:split:${catId}:${nearestNeighbor.actor.id}:${Math.floor(now / 1_000)}`,
+                splitTarget.x,
+                splitTarget.y,
+                resolveFacingTowards(cat.x, cat.y, splitTarget.x, splitTarget.y),
+              );
+              nextTargetByCatId[catId] = splitRouteTarget;
+              catPerchKeyByAgentIdRef.current[catId] = splitRouteTarget.key;
+              catNextPerchMoveAtRef.current[catId] =
+                now + scheduleDelay(randomGarfieldIntervalMs());
+              animalSeparationCooldownByAgentIdRef.current[catId] =
+                now + ANIMAL_SEPARATION_COOLDOWN_MS;
+              if (neighborIsAnimal && activeCatIdSet.has(neighborId)) {
+                const oppositeSplitTarget = clampCanvasPoint(
+                  nearestNeighbor.actor.x -
+                    (offsetX / offsetNorm) * ANIMAL_FORCE_APART_DISTANCE,
+                  nearestNeighbor.actor.y -
+                    (offsetY / offsetNorm) * ANIMAL_FORCE_APART_DISTANCE,
+                );
+                const oppositeSplitRouteTarget = buildFloorCatRouteTarget(
+                  `fallback:split:${neighborId}:${catId}:${Math.floor(now / 1_000)}`,
+                  oppositeSplitTarget.x,
+                  oppositeSplitTarget.y,
+                  resolveFacingTowards(
+                    nearestNeighbor.actor.x,
+                    nearestNeighbor.actor.y,
+                    oppositeSplitTarget.x,
+                    oppositeSplitTarget.y,
+                  ),
+                );
+                nextTargetByCatId[neighborId] = oppositeSplitRouteTarget;
+                catPerchKeyByAgentIdRef.current[neighborId] =
+                  oppositeSplitRouteTarget.key;
+                catNextPerchMoveAtRef.current[neighborId] =
+                  now + scheduleDelay(randomGarfieldIntervalMs());
+                animalSeparationCooldownByAgentIdRef.current[neighborId] =
+                  now + ANIMAL_SEPARATION_COOLDOWN_MS;
+              }
+              animalPairCooldownUntilByPairRef.current[pairKey] =
+                now + ANIMAL_PAIR_PROXIMITY_COOLDOWN_MS;
+              delete animalProximitySinceByPairRef.current[pairKey];
+              targetMapChanged = true;
+              continue;
+            }
+            if (proximityDurationMs >= ANIMAL_PROXIMITY_STILL_AFTER_MS) {
+              proximityPausedCatByAgentId[catId] = true;
+              if (neighborIsAnimal && activeCatIdSet.has(neighborId)) {
+                proximityPausedCatByAgentId[neighborId] = true;
+              }
+            }
+          }
+        }
+
         const stallTracker = catStallTrackerByAgentIdRef.current[catId];
         if (stallTracker && now - stallTracker.sinceMs >= CAT_STALL_TIMEOUT_MS) {
-          const otherCats = catActors.filter((candidate) => candidate.id !== catId);
+          const cuddleCandidates = [...lookup.values()].filter((candidate) => {
+            if (candidate.id === catId) return false;
+            if ("role" in candidate && candidate.role === "janitor") return false;
+            return true;
+          });
           let fallbackTarget: GarfieldCompanionTarget | null = null;
-          if (otherCats.length > 0) {
-            const nearest = otherCats.reduce((best, candidate) => {
+          if (cuddleCandidates.length > 0) {
+            const nearest = cuddleCandidates.reduce((best, candidate) => {
               const candidateDistance = Math.hypot(
                 candidate.x - cat.x,
                 candidate.y - cat.y,
@@ -5686,6 +5891,47 @@ export function RetroOffice3D({
         }
       }
 
+      for (const pairKey of Object.keys(animalProximitySinceByPairRef.current)) {
+        if (!observedProximityPairKeys.has(pairKey)) {
+          delete animalProximitySinceByPairRef.current[pairKey];
+        }
+      }
+      for (const catId of Object.keys(animalSeparationCooldownByAgentIdRef.current)) {
+        if (!activeCatIdSet.has(catId)) {
+          delete animalSeparationCooldownByAgentIdRef.current[catId];
+        }
+      }
+      for (const pairKey of Object.keys(animalPairCooldownUntilByPairRef.current)) {
+        const cooldownUntil = animalPairCooldownUntilByPairRef.current[pairKey] ?? 0;
+        const [leftId, rightId] = pairKey.split("::");
+        const hasActiveAnimalSide =
+          activeCatIdSet.has(leftId) || activeCatIdSet.has(rightId);
+        const hasKnownActorSide = lookup.has(leftId) || lookup.has(rightId);
+        if (cooldownUntil <= now || !hasActiveAnimalSide || !hasKnownActorSide) {
+          delete animalPairCooldownUntilByPairRef.current[pairKey];
+        }
+      }
+
+      const nextPausedByCatId: Record<string, boolean> = {};
+      for (const catId of activeCatIdSet) {
+        if (pausedByAgentId[catId] || proximityPausedCatByAgentId[catId]) {
+          nextPausedByCatId[catId] = true;
+        }
+      }
+      setCatMovementPausedByAgentId((previous) => {
+        const previousKeys = Object.keys(previous);
+        const nextKeys = Object.keys(nextPausedByCatId);
+        if (previousKeys.length !== nextKeys.length) {
+          return nextPausedByCatId;
+        }
+        for (const key of previousKeys) {
+          if (Boolean(previous[key]) !== Boolean(nextPausedByCatId[key])) {
+            return nextPausedByCatId;
+          }
+        }
+        return previous;
+      });
+
       if (targetMapChanged) {
         setCatCompanionTargetByAgentId(nextTargetByCatId);
       }
@@ -5701,6 +5947,8 @@ export function RetroOffice3D({
     catCompanionIds,
     catCompanionTargetByAgentId,
     catLoungeInteractionDistance,
+    catToCatMinDistance,
+    catToHumanMinDistance,
     queueLocalSpeech,
     renderAgentLookupRef,
     resolvedCatHoldByAgentId,
@@ -5841,6 +6089,7 @@ export function RetroOffice3D({
 
           {/* Wall pictures — procedural, no async loading. */}
           <SceneWallPictures />
+          <SceneMemorialWallPictures portraits={zooRipPortraits} />
 
           {/* Environment lighting — async, wrapped in its own Suspense so floor stays visible. */}
           <Suspense fallback={null}>
@@ -6260,6 +6509,14 @@ export function RetroOffice3D({
                 status={agent.status}
                 color={agentColorMap.get(agent.id) ?? "#888"}
                 avatarKind={"avatarKind" in agent ? agent.avatarKind : undefined}
+                animalSpecies={
+                  "animalSpecies" in agent ? agent.animalSpecies : undefined
+                }
+                animalAppearance={
+                  "animalAppearance" in agent
+                    ? agent.animalAppearance
+                    : undefined
+                }
                 catAppearance={
                   "catAppearance" in agent ? agent.catAppearance : undefined
                 }
@@ -6521,7 +6778,7 @@ export function RetroOffice3D({
                   </span>
                   {isCatStackChip && hiddenCatCount > 0 ? (
                     <button
-                      title="Toggle cat stack"
+                      title="Toggle animal stack"
                       onClick={(e) => {
                         e.stopPropagation();
                         setCatChipStackOpen((previous) => !previous);
@@ -6600,7 +6857,8 @@ export function RetroOffice3D({
                       const isRemovableSyntheticCat =
                         Boolean(onRemoveSyntheticCat) &&
                         catAgent.id !== GARFIELD_COMPANION.agentId &&
-                        catAgent.id.startsWith(SYNTHETIC_CAT_ID_PREFIX);
+                        (catAgent.id.startsWith(SYNTHETIC_CAT_ID_PREFIX) ||
+                          catAgent.id.startsWith(SYNTHETIC_ANIMAL_ID_PREFIX));
                       return (
                         <div
                           key={catAgent.id}
@@ -7377,7 +7635,7 @@ export function RetroOffice3D({
                   : "text-amber-500/75 hover:text-amber-300"
               }`}
             >
-              Cat-Topia
+              Zoo-Topia
             </button>
           </div>
           {editDrawerTab === "objects" ? (
@@ -7409,13 +7667,13 @@ export function RetroOffice3D({
           ) : (
             <div>
               <div className="mb-3 text-[10px] text-amber-500/70 font-bold uppercase tracking-widest">
-                Cat-Topia
+                Zoo-Topia
               </div>
               <div className="space-y-3">
                 <label className="block">
                   <div className="mb-1 flex items-center justify-between gap-2">
                     <span className="block text-[10px] font-semibold uppercase tracking-[0.16em] text-amber-400/80">
-                      Main Cat Name
+                      Main Animal Name
                     </span>
                     <button
                       type="button"
@@ -7442,7 +7700,60 @@ export function RetroOffice3D({
                 <label className="block">
                   <div className="mb-1 flex items-center justify-between gap-2">
                     <span className="block text-[10px] font-semibold uppercase tracking-[0.16em] text-amber-400/80">
-                      Cat Variety
+                      Enabled Species
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setCatTopiaHelpField("enabledSpecies")}
+                      title="What does this setting do?"
+                      className="flex h-4 w-4 items-center justify-center rounded-full border border-amber-700/60 bg-[#1f170f] text-[10px] font-bold leading-none text-amber-300/90 transition-colors hover:border-amber-500/80 hover:text-amber-200"
+                    >
+                      i
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5 rounded-md border border-amber-800/30 bg-[#120e08] p-2">
+                    {ZOO_SPECIES_OPTIONS.map((species) => {
+                      const checked = resolvedCatTopiaSettings.enabledSpecies.includes(
+                        species,
+                      );
+                      const label = getZooSpeciesMeta(species).label;
+                      return (
+                        <label
+                          key={species}
+                          className="flex items-center gap-1.5 rounded px-1 py-0.5 text-[10px] text-amber-100 hover:bg-amber-500/10"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(event) => {
+                              const selected = new Set(
+                                resolvedCatTopiaSettings.enabledSpecies,
+                              );
+                              if (event.target.checked) {
+                                selected.add(species);
+                              } else {
+                                selected.delete(species);
+                              }
+                              const next =
+                                selected.size > 0
+                                  ? Array.from(selected)
+                                  : (["cat"] as ZooSpecies[]);
+                              onCatTopiaSettingsChange?.({
+                                enabledSpecies: next,
+                              });
+                            }}
+                          />
+                          <span className="truncate">{label}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </label>
+
+                <label className="block">
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <span className="block text-[10px] font-semibold uppercase tracking-[0.16em] text-amber-400/80">
+                      Animal Variety
                     </span>
                     <button
                       type="button"
@@ -7471,7 +7782,7 @@ export function RetroOffice3D({
                 <label className="block">
                   <div className="mb-1 flex items-center justify-between gap-2">
                     <span className="block text-[10px] font-semibold uppercase tracking-[0.16em] text-amber-400/80">
-                      Cat Activity Levels
+                      Animal Activity Levels
                     </span>
                     <button
                       type="button"
@@ -7500,7 +7811,7 @@ export function RetroOffice3D({
                 <label className="block">
                   <div className="mb-1 flex items-center justify-between gap-2">
                     <span className="block text-[10px] font-semibold uppercase tracking-[0.16em] text-amber-400/80">
-                      New Cats Spawn / Hour
+                      New Animals Spawn / Hour
                     </span>
                     <button
                       type="button"
@@ -7511,27 +7822,31 @@ export function RetroOffice3D({
                       i
                     </button>
                   </div>
-                  <select
+                  <input
+                    type="number"
+                    min={CAT_TOPIA_MIN_SPAWN_RATE_PER_HOUR}
+                    max={CAT_TOPIA_MAX_SPAWN_RATE_PER_HOUR}
+                    step={1}
                     value={resolvedCatTopiaSettings.catSpawnRatePerHour}
                     onChange={(event) =>
                       onCatTopiaSettingsChange?.({
                         catSpawnRatePerHour: Number(
                           event.target.value,
-                        ) as CatTopiaSettings["catSpawnRatePerHour"],
+                        ),
                       })
                     }
                     className="w-full rounded-md border border-amber-800/30 bg-[#120e08] px-2 py-2 text-[11px] text-amber-100 outline-none transition-colors focus:border-amber-500/45"
-                  >
-                    <option value={2}>2</option>
-                    <option value={4}>4</option>
-                    <option value={6}>6</option>
-                  </select>
+                  />
+                  <div className="mt-1 text-[10px] text-amber-500/65">
+                    Allowed range: {CAT_TOPIA_MIN_SPAWN_RATE_PER_HOUR} to{" "}
+                    {CAT_TOPIA_MAX_SPAWN_RATE_PER_HOUR}. Set 0 to pause spawning.
+                  </div>
                 </label>
 
                 <label className="block">
                   <div className="mb-1 flex items-center justify-between gap-2">
                     <span className="block text-[10px] font-semibold uppercase tracking-[0.16em] text-amber-400/80">
-                      Session Cat Cap
+                      Session Animal Cap
                     </span>
                     <button
                       type="button"
@@ -7566,7 +7881,7 @@ export function RetroOffice3D({
                 <label className="block">
                   <div className="mb-1 flex items-center justify-between gap-2">
                     <span className="block text-[10px] font-semibold uppercase tracking-[0.16em] text-amber-400/80">
-                      Cat Cuddle Level
+                      Animal Cuddle Level
                     </span>
                     <button
                       type="button"
@@ -7596,7 +7911,7 @@ export function RetroOffice3D({
                 <label className="block">
                   <div className="mb-1 flex items-center justify-between gap-2">
                     <span className="block text-[10px] font-semibold uppercase tracking-[0.16em] text-amber-400/80">
-                      Cat Naming Convention
+                      Animal Naming Convention
                     </span>
                     <button
                       type="button"
@@ -7640,7 +7955,7 @@ export function RetroOffice3D({
             <div className="flex items-start justify-between border-b border-amber-800/30 px-4 py-3">
               <div>
                 <div className="text-[10px] font-bold uppercase tracking-[0.22em] text-amber-500/80">
-                  Cat-Topia Help
+                  Zoo-Topia Help
                 </div>
                 <div className="mt-1 text-sm font-semibold text-amber-100">
                   {CAT_TOPIA_HELP_COPY[catTopiaHelpField].title}
@@ -7653,7 +7968,7 @@ export function RetroOffice3D({
                 type="button"
                 onClick={() => setCatTopiaHelpField(null)}
                 className="flex h-7 w-7 items-center justify-center rounded-md border border-amber-800/30 bg-[#1d140d] text-amber-300/80 transition-colors hover:border-amber-500/45 hover:text-amber-100"
-                aria-label="Close Cat-Topia help"
+                aria-label="Close Zoo-Topia help"
               >
                 <X size={12} />
               </button>
@@ -7822,10 +8137,12 @@ export function RetroOffice3D({
           .map((ev) => (
             <div
               key={`${ev.id}-${ev.ts}`}
-              className="flex items-center gap-2 bg-black/60 backdrop-blur-sm rounded-full px-3 py-1 text-[10px] font-mono"
+              className="flex max-w-[28rem] items-center gap-2 rounded-full bg-black/60 px-3 py-1 text-[10px] font-mono backdrop-blur-sm"
             >
               <span className="text-amber-400/80 font-semibold">{ev.name}</span>
-              <span className="text-amber-600/70">{ev.text}</span>
+              <span className="truncate text-amber-600/70">
+                {clampOverlayText(ev.text, STATUS_FEED_TEXT_MAX_CHARS)}
+              </span>
             </div>
           ))}
         {/* Ideas 6 + 8: Gateway status, agent counts, vibe score. */}
