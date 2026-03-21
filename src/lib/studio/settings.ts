@@ -587,7 +587,7 @@ export const sanitizeStudioGatewaySettings = (
   if (!value) return null;
   return {
     url: value.url,
-    token: "",
+    token: value.token,
     tokenConfigured: value.token.length > 0,
   };
 };
