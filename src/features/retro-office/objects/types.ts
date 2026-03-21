@@ -1,3 +1,4 @@
+import type { AgentAvatarProfile } from "@/lib/avatars/profile";
 import type { RefObject } from "react";
 import type {
   FurnitureItem,
@@ -30,6 +31,11 @@ export type AgentModelProps = {
   name: string;
   status: OfficeAgent["status"];
   color: string;
+  avatarKind?: OfficeAgent["avatarKind"];
+  animalSpecies?: OfficeAgent["animalSpecies"];
+  animalAppearance?: OfficeAgent["animalAppearance"];
+  catAppearance?: OfficeAgent["catAppearance"];
+  appearance?: AgentAvatarProfile | null;
   agentsRef: RefObject<RenderAgent[]>;
   agentLookupRef?: RefObject<Map<string, RenderAgent>>;
   onHover?: (id: string) => void;
